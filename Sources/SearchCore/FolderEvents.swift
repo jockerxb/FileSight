@@ -1,7 +1,7 @@
 import Foundation
 import CoreServices
 
-final class FolderEvents {
+package final class FolderEvents {
     private var stream: FSEventStreamRef?
     private let queue = DispatchQueue(label: "filesight.folder-events")
     private final class Handler {
@@ -10,11 +10,11 @@ final class FolderEvents {
     }
     private let handler: Handler
 
-    init(receive: @escaping ([String], Bool, UInt64) -> Void) { self.handler = Handler(receive) }
+    package init(receive: @escaping ([String], Bool, UInt64) -> Void) { self.handler = Handler(receive) }
 
     static var currentEventID: UInt64 { FSEventsGetCurrentEventId() }
 
-    func start(paths: [String], since eventID: UInt64 = UInt64(kFSEventStreamEventIdSinceNow)) -> Bool {
+    package func start(paths: [String], since eventID: UInt64 = UInt64(kFSEventStreamEventIdSinceNow)) -> Bool {
         guard !paths.isEmpty else { return false }
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(handler).toOpaque(),
             retain: { pointer in

@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     var activeDirectoryAccess: [URL] = []
     var rows: [LauncherResult] = []
     var applications: [ApplicationEntry] = []
+    lazy var applicationCatalog = ApplicationCatalogMonitor { [weak self] in self?.applyApplicationCatalog($0) }
     var visibleApplications: [ApplicationEntry] = []
     var applicationRevision = 0
     var totalMatches = 0
@@ -107,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             .flatMap { try? JSONDecoder().decode(LauncherShortcut.self, from: $0) }
         let preferred = saved.flatMap { $0.isValid ? $0 : nil } ?? .defaultShortcut
         if hotkey.register(preferred) { activeShortcut = preferred }
-        loadApplications()
+        applicationCatalog.refreshIfStale()
         if !LoginLaunch.isLoginEvent { showPanel() }
         startIndex(forceRebuild: false)
         timer = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: true) { [weak self] _ in self?.pollIndex() }
@@ -152,16 +153,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if panelRequestedVisible { dismissPanel() }
     }
 
-    func loadApplications() {
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let found = ApplicationCatalog.load()
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.applications = found
-                self.applicationRevision += 1
-                if !self.field.stringValue.isEmpty { self.requestSearch(resetLimit: true) }
-            }
-        }
+    func applyApplicationCatalog(_ found: [ApplicationEntry]) {
+        applications = found
+        guard !field.stringValue.isEmpty, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+        let parsed = ParsedSearchQuery.parse(field.stringValue)
+        guard ApplicationCatalog.search(found, queries: parsed.applicationQueries) != visibleApplications else { return }
+        applicationRevision += 1
+        requestSearch(resetLimit: false)
     }
 
     func buildApplicationMenu() {
@@ -570,6 +568,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         requestSearch(resetLimit: true)
     }
     func pollIndex() {
+        if panel.isVisible { applicationCatalog.refreshIfStale() }
         guard panel.isVisible || settings?.window?.isVisible == true, !pollInFlight else { return }
         pollInFlight = true
         DispatchQueue.global(qos: .utility).async { [weak self] in

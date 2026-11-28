@@ -4,17 +4,21 @@ import SearchCore
 typealias ApplicationEntry = ApplicationSearchEntry
 
 enum ApplicationCatalog {
+    static let writableRoots = [
+        URL(fileURLWithPath: "/Applications", isDirectory: true),
+        URL(fileURLWithPath: "/Library/CoreServices/Applications", isDirectory: true),
+        LocalFiles.userHome.appendingPathComponent("Applications", isDirectory: true)
+    ]
+
     static func load() -> [ApplicationEntry] {
         let fm = FileManager.default
-        let homeApplications = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
         // App discovery is independent from the user's file-search scope and
         // uses only standard local application locations that macOS exposes to
         // sandboxed launchers without a document-directory grant.
-        let roots = [URL(fileURLWithPath: "/Applications", isDirectory: true),
+        let roots = [writableRoots[0],
                      URL(fileURLWithPath: "/System/Applications", isDirectory: true),
-                     URL(fileURLWithPath: "/System/Library/CoreServices/Applications", isDirectory: true),
-                     URL(fileURLWithPath: "/Library/CoreServices/Applications", isDirectory: true),
-                     homeApplications]
+                     URL(fileURLWithPath: "/System/Library/CoreServices/Applications", isDirectory: true)]
+            + writableRoots.dropFirst()
         let keys: Set<URLResourceKey> = [.isApplicationKey, .isDirectoryKey, .localizedNameKey]
         var entries: [ApplicationEntry] = []
         var seen = Set<String>()
@@ -57,7 +61,10 @@ enum ApplicationCatalog {
                                                 searchableAliases: searchableAliases))
             }
         }
-        return entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return entries.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.path < $1.path : order == .orderedAscending
+        }
     }
 
     private static func withoutAppSuffix(_ name: String) -> String {
@@ -124,5 +131,58 @@ enum ApplicationCatalog {
 
     static func search(_ entries: [ApplicationEntry], queries: [String], limit: Int = 5) -> [ApplicationEntry] {
         ApplicationSearch.search(entries, queries: queries, limit: limit)
+    }
+}
+
+/// Watches application directories independently of the user's file index.
+final class ApplicationCatalogMonitor {
+    private let queue = DispatchQueue(label: "filesight.application-catalog", qos: .utility)
+    private let onChange: ([ApplicationEntry]) -> Void
+    private var watcher: FolderEvents?
+    private var watchedPaths: [String] = []
+    private var refreshScheduled = false
+    private var lastRefresh = -Double.infinity
+    private var entries: [ApplicationEntry] = []
+
+    init(onChange: @escaping ([ApplicationEntry]) -> Void) {
+        self.onChange = onChange
+    }
+
+    // The visible launcher also checks occasionally in case macOS drops an
+    // event, a watcher fails, or a previously missing app directory appears.
+    func refreshIfStale() {
+        queue.async { [weak self] in
+            guard let self, ProcessInfo.processInfo.systemUptime - self.lastRefresh >= 10 else { return }
+            self.reload()
+        }
+    }
+
+    private func reload() {
+        let paths = ApplicationCatalog.writableRoots.filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.path)
+        if watcher == nil || paths != watchedPaths {
+            let next = FolderEvents { [weak self] _, _, _ in
+                self?.scheduleRefresh()
+            }
+            watcher = next.start(paths: paths) ? next : nil
+            watchedPaths = paths
+        }
+
+        let found = ApplicationCatalog.load()
+        lastRefresh = ProcessInfo.processInfo.systemUptime
+        guard found != entries else { return }
+        entries = found
+        DispatchQueue.main.async { [weak self] in self?.onChange(found) }
+    }
+
+    private func scheduleRefresh() {
+        queue.async { [weak self] in
+            guard let self, !self.refreshScheduled else { return }
+            self.refreshScheduled = true
+            self.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self else { return }
+                self.refreshScheduled = false
+                self.reload()
+            }
+        }
     }
 }
