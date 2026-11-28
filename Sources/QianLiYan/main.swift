@@ -241,7 +241,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         table.dataSource = self; table.delegate = self; table.target = self; table.doubleAction = #selector(performSelected)
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         let actions = NSMenu()
-        actions.addItem(withTitle: "打开", action: #selector(performSelected), keyEquivalent: "").target = self
+        actions.addItem(withTitle: "打开应用", action: #selector(performSelected), keyEquivalent: "").target = self
+        actions.addItem(withTitle: "在访达中显示", action: #selector(revealContextResult(_:)), keyEquivalent: "").target = self
         actions.addItem(withTitle: "复制完整路径", action: #selector(copyPath), keyEquivalent: "").target = self
         actions.delegate = self; table.menu = actions
         results.documentView = table; results.drawsBackground = false; results.hasVerticalScroller = true; results.autohidesScrollers = true
@@ -653,9 +654,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         case .application(let entry):
             let configuration = NSWorkspace.OpenConfiguration()
             NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: entry.path), configuration: configuration)
-        case .file(let entry):
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
+        case .file:
+            revealInFinder(path: selectedResult.path)
+            return
         }
+        dismissPanel()
+    }
+    @objc func revealContextResult(_ item: NSMenuItem) {
+        guard let path = item.representedObject as? String else { return }
+        revealInFinder(path: path)
+    }
+    private func revealInFinder(path: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         dismissPanel()
     }
     @objc func copyPath() {
@@ -665,8 +675,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         if table.clickedRow >= 0 { table.selectRowIndexes(IndexSet(integer: table.clickedRow), byExtendingSelection: false) }
-        if case .application = selectedResult { menu.item(at: 0)?.title = "打开应用" }
-        else { menu.item(at: 0)?.title = "在 Finder 中显示" }
+        if case .application = selectedResult { menu.item(at: 0)?.isHidden = false }
+        else { menu.item(at: 0)?.isHidden = true }
+        // Keep the clicked path even if a background search refreshes the table.
+        let reveal = menu.item(withTitle: "在访达中显示")
+        reveal?.representedObject = selectedResult?.path
+        reveal?.isHidden = selectedResult == nil
     }
     func showStatusMenu() {
         guard let button = statusItem.button else { return }
