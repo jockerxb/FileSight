@@ -1,5 +1,6 @@
 import Foundation
 import SearchCore
+import CSQLite
 
 func require(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
     if try !condition() { throw NSError(domain: "DatabaseVerification", code: 1,
@@ -24,6 +25,105 @@ try fm.createDirectory(at: store, withIntermediateDirectories: true)
 defer { try? fm.removeItem(at: base) }
 
 let now = Date()
+let filterFixture = try IndexDatabase(url: store.appendingPathComponent("filter-fixture.sqlite3"))
+func filterEntry(_ path: String) -> FileEntry { FileEntry(path: path, modified: now, created: now, kind: "pdf") }
+let report = filterEntry("/fixture/财务 资料/xcode.pdf")
+let excluded = filterEntry("/fixture/财务 资料/.venv/xcode-old.pdf")
+let similar = filterEntry("/fixture/财务 资料备份/xcode.pdf")
+_ = try filterFixture.replaceDirectory(path: "/fixture", entries: [report, excluded, similar], children: [:])
+let scoped = ParsedSearchQuery.parse("xcdoe pdf@财务 资料", excludedFolders: [".venv"])
+let scopedPage = try filterFixture.search(parsed: scoped, order: .relevance, ascending: true, limit: 10, allowSpellingFallback: true)
+try require(Set(scopedPage?.rows.map(\.path) ?? []) == [report.path, similar.path] &&
+            scopedPage?.usedSpellingFallback == true, "目录包含匹配、排除规则与拼写候选不能组合")
+try require(try filterFixture.count(parsed: scoped, spellingFallback: true) == 2, "拼写候选统计与结果不一致")
+try require(scoped.withoutFolder == "xcdoe pdf" && scoped.applicationQueries.isEmpty, "目录筛选无法移除或误搜索 App")
+try require(scoped.withoutCategories == "xcdoe@财务 资料", "移除类型筛选时丢失目录条件")
+let memoryPage = QuickSearch.search(pages: [SearchPage(entries: [report, excluded, similar])], parsed: scoped,
+                                   order: .relevance, ascending: true, limit: 10, spellingFallback: true)
+try require(Set(memoryPage?.rows.map(\.path) ?? []) == [report.path, similar.path],
+            "内存搜索与 SQLite 的目录或拼写规则不一致")
+let previousSyntax = ParsedSearchQuery.parse("xcdoe @\"财务 资料\" pdf")
+try require(previousSyntax.folder == "财务 资料" && previousSyntax.text == "xcdoe" && previousSyntax.categories == [.pdf],
+            "原有引号写法及尾部类型条件失效")
+let chineseScope = ParsedSearchQuery.parse("xcode＠财务", excludedFolders: [".venv"])
+try require(try filterFixture.count(parsed: chineseScope) == 2, "中文输入法的全角 @ 无法筛选")
+let typeOnlyBrowse = ParsedSearchQuery.parse("", excludedFolders: [".venv"], typeScope: .document)
+try require(try filterFixture.count(parsed: typeOnlyBrowse) == 2, "空关键词的文档筛选丢失结果或排除规则")
+let typeConflict = ParsedSearchQuery.parse("xcode pdf", typeScope: .image)
+try require(try filterFixture.count(parsed: typeConflict) == 0, "界面类型与关键词类型应取交集")
+try require(QuickSearch.search(pages: [SearchPage(entries: [report, excluded, similar])], parsed: typeOnlyBrowse,
+                               order: .relevance, ascending: true, limit: 10)?.total == 2, "内存搜索的类型选项与 SQLite 不一致")
+let exactPage = try filterFixture.search(parsed: .parse("xcode"), order: .relevance, ascending: true,
+                                         limit: 10, allowSpellingFallback: true)
+try require(exactPage?.rows.count == 3 && exactPage?.usedSpellingFallback == false, "存在准确结果时错误启用容错")
+let image = FileEntry(path: "/fixture/财务 资料/xcode.png", modified: now, created: now, kind: "png")
+let archive = FileEntry(path: "/fixture/财务 资料/xcode.zip", modified: now, created: now, kind: "zip")
+let facetEntries = [report, excluded, similar, image, archive]
+_ = try filterFixture.replaceDirectory(path: "/fixture", entries: facetEntries, children: [:])
+let facetQuery = ParsedSearchQuery.parse("xcode@财务", excludedFolders: [".venv"], typeScope: .image)
+let databaseFacets = try filterFixture.typeCounts(parsed: facetQuery)
+let memoryFacets = QuickSearch.search(pages: [SearchPage(entries: facetEntries)], parsed: facetQuery,
+                                     order: .relevance, ascending: true, limit: 1, collectTypeCounts: true)
+try require(memoryFacets?.rows.map(\.path) == [image.path], "分类统计应保留当前分段的分页结果")
+for counts in [databaseFacets, memoryFacets?.typeCounts] {
+    try require(counts?.count(for: .all) == 4 && counts?.count(for: .document) == 2 &&
+                counts?.count(for: .image) == 1 && counts?.count(for: .video) == 0,
+                "分类计数应遵守目录与排除条件，并独立于当前分段和分页上限")
+}
+let typedFacets = try filterFixture.typeCounts(parsed: typeConflict)
+try require(typedFacets?.count(for: .all) == 3 && typedFacets?.count(for: .image) == 0,
+            "分类计数应保留关键词中的文件类型条件")
+let addedImage = FileEntry(path: "/fixture/财务 资料/xcode-new.png", modified: now, created: now, kind: "png")
+let snapshot = try filterFixture.searchWithCounts(parsed: facetQuery, order: .relevance, ascending: true,
+                                                   limit: 10, cancellation: SearchCancellation()) { page in
+    try require(page.rows.map(\.path) == [image.path], "应在统计之前交付第一页")
+    _ = try filterFixture.replaceDirectory(path: "/fixture", entries: facetEntries + [addedImage], children: [:])
+}
+try require(snapshot?.total == 1 && snapshot?.types.count(for: .image) == 1 && snapshot?.types.count(for: .all) == 4,
+            "后台写入期间，分类数字应和第一页使用同一个索引快照")
+let cancelledSnapshot = SearchCancellation()
+let interrupted = try filterFixture.searchWithCounts(parsed: facetQuery, order: .relevance, ascending: true,
+                                                      limit: 10, cancellation: cancelledSnapshot) { _ in
+    cancelledSnapshot.cancel()
+}
+try require(interrupted == nil && (try filterFixture.count(parsed: facetQuery)) == 2,
+            "取消计数后应释放快照，下一次可读取已提交的数据")
+let advancedFixture = try IndexDatabase(url: store.appendingPathComponent("advanced-fixture.sqlite3"))
+let expensePath = "/fixture/财务"
+let siblingPath = "/fixture/财务备份"
+let advancedEntries = [
+    FileEntry(path: expensePath, modified: now, created: now, kind: "文件夹"),
+    FileEntry(path: siblingPath, modified: now, created: now, kind: "文件夹"),
+    FileEntry(path: expensePath + "/样本.pdf", modified: now, created: now, kind: "pdf", sizeBytes: 2_000_000),
+    FileEntry(path: expensePath + "/样本.png", modified: now, created: now, kind: "png", sizeBytes: 3_000_000),
+    FileEntry(path: expensePath + "/样本.zip", modified: now, created: now, kind: "zip", sizeBytes: 4_000_000),
+    FileEntry(path: siblingPath + "/样本.pdf", modified: now, created: now, kind: "pdf", sizeBytes: 5_000_000),
+    FileEntry(path: expensePath + "/样本小.pdf", modified: now, created: now, kind: "pdf", sizeBytes: 1)
+]
+_ = try advancedFixture.replaceDirectory(path: "/fixture", entries: advancedEntries, children: [:])
+var filters = FileSearchFilters()
+filters.extensions = FileSearchFilters.parseExtensions(".PDF， png")
+filters.types = [.document, .image]
+filters.minimumBytes = 1_000_000
+filters.maximumBytes = 4_000_000
+filters.date = FileDateFilter(basis: .created, start: now.addingTimeInterval(-60), end: now.addingTimeInterval(60), phrase: "测试")
+let advancedQuery = ParsedSearchQuery.parse("样本", filters: filters, exactDirectories: [expensePath])
+let expectedPaths = [advancedEntries[3].path, advancedEntries[2].path]
+let advancedPage = try advancedFixture.search(parsed: advancedQuery, order: .size, ascending: false, limit: 10)
+try require(advancedPage?.rows.map(\.path) == expectedPaths &&
+            advancedPage?.rows.map(\.sizeBytes) == [3_000_000, 2_000_000], "精细筛选、精确目录和大小排序应在 SQLite 同时生效")
+let advancedMemory = QuickSearch.search(pages: [SearchPage(entries: advancedEntries)], parsed: advancedQuery,
+                                       order: .size, ascending: false, limit: 10, collectTypeCounts: true)
+try require(advancedMemory?.rows.map(\.path) == expectedPaths && advancedMemory?.total == 2,
+            "内存降级应采用相同的精细筛选和大小排序")
+let allFiles = try advancedFixture.typeCounts(parsed: .parse("样本"))
+let subcategoryTotal = FileTypeScope.allCases.filter { $0 != .all }.reduce(0) { $0 + (allFiles?.count(for: $1) ?? 0) }
+try require(allFiles?.count(for: .other) == 1 && allFiles?.count(for: .all) == subcategoryTotal,
+            "其他文件归类后，所有分类计数应加总为全部")
+let mixedTypeQuery = ParsedSearchQuery.parse("样本", typeScope: .other, exactDirectories: [expensePath])
+try require(try advancedFixture.count(parsed: mixedTypeQuery) == 1, "其他类型应可独立搜索")
+let candidates = try advancedFixture.directoryCandidates(matching: "财务", within: "/fixture")
+try require(candidates == [expensePath, siblingPath], "目录候选应完整区分相似目录并优先完全命中")
 let invoice = root.appendingPathComponent("最近发票.pdf")
 let wechat = root.appendingPathComponent("微信输入法.app")
 let old = root.appendingPathComponent("旧发票.pdf")
@@ -143,7 +243,9 @@ var foregroundQueries = 0
 var longestQuery = 0.0
 repeat {
     let started = ProcessInfo.processInfo.systemUptime
+    let count = concurrentDatabase.fileCount
     let page = try concurrentDatabase.search(parsed: .parse("并发"), order: .relevance, ascending: true, limit: 5)
+    try require(count == concurrentEntries.count, "并发时索引计数应保持可读")
     longestQuery = max(longestQuery, ProcessInfo.processInfo.systemUptime - started)
     try require(page?.rows.count == 5, "并发更新期间搜索丢失结果")
     foregroundQueries += 1
@@ -151,6 +253,34 @@ repeat {
 if let error = writerError.value { throw error }
 try require(foregroundQueries > 0 && longestQuery < 1,
             "索引写入阻塞了前台搜索：\(String(format: "%.0f", longestQuery * 1000)) ms")
+
+// Adding a root keeps existing results available and isolates progress to
+// the new scope. Removing it must immediately remove its searchable metadata.
+let addedRoot = base.appendingPathComponent("added-folder", isDirectory: true)
+for number in 0..<120 {
+    try fm.createDirectory(at: addedRoot.appendingPathComponent("sub-\(number)"), withIntermediateDirectories: true)
+}
+try Data().write(to: addedRoot.appendingPathComponent("独有目录测试.txt"))
+let scopeDatabase = try IndexDatabase(url: store.appendingPathComponent("scope.sqlite3"))
+let scopeIndex = FileIndex(timeout: 5, database: scopeDatabase)
+let originalPath = FileIndex.canonicalRoot(root).path
+let addedPath = FileIndex.canonicalRoot(addedRoot).path
+scopeIndex.start(roots: [root], watch: false)
+try wait("下载目录测试索引未完成") { !scopeIndex.view().scanning }
+let previousCount = scopeDatabase.fileCount
+let existingMatches = try scopeDatabase.count(parsed: .parse("合同")) ?? 0
+try require(existingMatches > 0, "旧目录测试数据未建立")
+scopeIndex.start(roots: [root, addedRoot], watch: false)
+try require(scopeIndex.completedFoldersWhileIndexing(in: addedPath) != nil &&
+            scopeIndex.completedFoldersWhileIndexing(in: originalPath) == nil, "新增目录进度串到已有目录")
+try require(scopeDatabase.fileCount >= previousCount && (try scopeDatabase.count(parsed: .parse("合同"))) == existingMatches,
+            "新增目录时旧目录索引被清空")
+try wait("新增目录没有索引完毕") { !scopeIndex.view().scanning }
+try require(try scopeDatabase.count(parsed: .parse("独有目录测试")) == 1, "新增目录结果未入库")
+scopeIndex.start(roots: [root], watch: false)
+try require(!scopeIndex.view().scanning && scopeDatabase.fileCount == previousCount, "移除目录时重建了保留的索引")
+try require(try scopeDatabase.count(parsed: .parse("独有目录测试")) == 0, "移除授权后仍保留了该目录的结果")
+scopeIndex.stop()
 
 // A filesystem access warning is not a database consistency failure. Marking
 // the snapshot complete prevents the same inaccessible path from triggering a
@@ -163,7 +293,7 @@ let warningIndex = FileIndex(timeout: 2, database: warningDatabase)
 warningIndex.start(authorizedRoots: [warningRoot], watch: false)
 try wait("不可读目录扫描未结束") { !warningIndex.view().scanning }
 try require(warningIndex.view().errorCount > 0, "首次扫描没有上报访问提示")
-try require(try warningDatabase.prepare(roots: [warningRoot]), "访问提示导致下次启动重复全量扫描")
+try require(try warningDatabase.prepare(roots: [warningRoot, warningRoot]), "重复授权路径不应使已完成的索引再次扫描")
 warningIndex.stop()
 let restoredWarningIndex = FileIndex(timeout: 2, database: warningDatabase)
 restoredWarningIndex.start(authorizedRoots: [warningRoot], watch: false)
@@ -177,4 +307,33 @@ try warningDatabase.invalidateCache()
 try require(warningDatabase.checkpoint == 1234, "失效缓存错误推进了 FSEvents checkpoint")
 try require(!(try warningDatabase.prepare(roots: [warningRoot])), "失效缓存没有触发下次启动重建")
 
-print("PASS：SQLite 持久化、健康启动、短词/拼音/首字母、数字排序、完整命中、类型/日期、异步总数、强制重建、仅损坏恢复、访问提示跨重启、checkpoint 一致性与离线事件补齐均通过。")
+let migrationRoot = base.appendingPathComponent("migration-root")
+let migrationFolder = migrationRoot.appendingPathComponent("existing-folder")
+try fm.createDirectory(at: migrationFolder, withIntermediateDirectories: true)
+try Data(repeating: 65, count: 2048).write(to: migrationFolder.appendingPathComponent("migration-sample.txt"))
+let migrationURL = store.appendingPathComponent("migration.sqlite3")
+do {
+    let fixture = try IndexDatabase(url: migrationURL)
+    let initialIndex = FileIndex(timeout: 3, database: fixture)
+    initialIndex.start(roots: [migrationRoot], watch: false)
+    try wait("旧索引测试目录未收录") { fixture.fileCount >= 2 && !initialIndex.view().scanning }
+    try fixture.finishUpdate(checkpoint: 0, complete: true)
+    initialIndex.stop()
+}
+do {
+    var oldDatabase: OpaquePointer?
+    try require(sqlite3_open_v2(migrationURL.path, &oldDatabase, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, "无法打开迁移测试库")
+    defer { sqlite3_close(oldDatabase) }
+    try require(sqlite3_exec(oldDatabase, "UPDATE files SET size_bytes=NULL; PRAGMA user_version=4;", nil, nil, nil) == SQLITE_OK,
+                "无法准备带有旧目录记录的迁移测试库")
+}
+let upgraded = try IndexDatabase(url: migrationURL)
+try require(upgraded.needsSizeBackfill && upgraded.fileCount >= 2, "升级时应保留可用的文件名索引")
+let migrationIndex = FileIndex(timeout: 3, database: upgraded)
+migrationIndex.start(roots: [migrationRoot], watch: false)
+try wait("升级后旧子目录的大小回填未完成") { !upgraded.needsSizeBackfill }
+let migrated = try upgraded.search(parsed: .parse("migration-sample"), order: .size, ascending: false, limit: 10)
+try require(migrated?.rows.first?.sizeBytes == 2048, "回填必须读取已存在的子目录，而不是只扫描授权根目录")
+migrationIndex.stop()
+
+print("PASS：SQLite 持久化、健康启动、文件大小升级回填、短词/拼音/首字母、数字排序、完整命中、类型/日期、异步总数、强制重建、仅损坏恢复、访问提示跨重启、checkpoint 一致性与离线事件补齐均通过。")

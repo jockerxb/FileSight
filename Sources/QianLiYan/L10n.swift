@@ -1,0 +1,283 @@
+import Foundation
+import SearchCore
+
+enum AppLanguage: String, CaseIterable {
+    case chinese = "zh-Hans"
+    case english = "en"
+
+    static let preferenceKey = "interfaceLanguage"
+    static var saved: Self {
+        UserDefaults.standard.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .chinese
+    }
+
+    var title: String { self == .chinese ? "简体中文" : "English" }
+
+    func applyToNativeControls() {
+        let defaults = UserDefaults.standard
+        let preferredLanguages = [rawValue]
+        if defaults.stringArray(forKey: "AppleLanguages") != preferredLanguages {
+            defaults.set(preferredLanguages, forKey: "AppleLanguages")
+        }
+    }
+}
+
+enum L10n {
+    static let language = AppLanguage.saved
+    static let locale = Locale(identifier: language.rawValue)
+
+    static func text(_ source: String) -> String {
+        language == .english ? english[source, default: source] : source
+    }
+
+    static func format(_ source: String, _ arguments: String...) -> String {
+        String(format: text(source), locale: locale, arguments: arguments)
+    }
+
+    static func number(_ value: Int) -> String {
+        value.formatted(.number.locale(locale))
+    }
+
+    static func appCount(_ count: Int) -> String {
+        language == .english && count == 1 ? "1 app" : format("%@ 个应用", number(count))
+    }
+
+    static func fileCount(_ count: Int) -> String {
+        language == .english && count == 1 ? "1 file" : format("%@ 个文件", number(count))
+    }
+
+    static func dateFilterTitle(_ filter: FileDateFilter) -> String {
+        guard language == .english else { return filter.title }
+        let formatter = DateIntervalFormatter()
+        formatter.locale = locale
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return text(filter.basis.title) + ": " +
+            formatter.string(from: filter.start, to: filter.end.addingTimeInterval(-1))
+    }
+
+    static func folderName(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        let parent = url.deletingLastPathComponent().path
+        let name = url.lastPathComponent
+        guard language == .chinese, parent == userHomePath || (parent == "/" && name == "Applications") else { return name }
+        return localizedHomeFolders[name] ?? name
+    }
+
+    private static let userHomePath = FileIndex.canonicalRoot(LocalFiles.userHome).path
+    private static let localizedHomeFolders = [
+        "Downloads": "下载", "Documents": "文稿", "Desktop": "桌面", "Pictures": "图片",
+        "Movies": "影片", "Music": "音乐", "Applications": "应用程序", "Public": "公共"
+    ]
+
+    static func diagnostic(_ message: String) -> String {
+        guard language == .english else { return message }
+        if let translated = english[message] { return translated }
+        // Scanner errors can arrive with a path prefix from the local index.
+        for (source, translation) in scanIssueSuffixes where message.hasSuffix(source) {
+            return message.dropLast(source.count) + ": " + translation
+        }
+        let databasePrefix = "本地索引错误："
+        if message.hasPrefix(databasePrefix) {
+            return "Local index error: " + diagnostic(String(message.dropFirst(databasePrefix.count)))
+        }
+        return message
+    }
+
+    private static let scanIssueSuffixes = [
+        ("：云端目录尚未下载，内部未扫描。", "Cloud folder unavailable locally. Its contents were skipped."),
+        ("：不跨越挂载点，请单独选择该磁盘。", "Choose this volume separately to index it.")
+    ]
+
+    private static let english: [String: String] = [
+        "其他": "Other",
+        "筛选": "Filters",
+        "精细筛选": "Advanced filters",
+        "应用筛选": "Apply filters",
+        "清除筛选": "Clear filters",
+        "不限": "Any time",
+        "最近 7 天": "Last 7 days",
+        "最近 30 天": "Last 30 days",
+        "自定义": "Custom range",
+        "日期": "Date",
+        "最小": "Min",
+        "最大": "Max",
+        "日期依据": "Date field",
+        "日期范围": "Date range",
+        "开始日期": "Start date",
+        "结束日期": "End date",
+        "开始日期不能晚于结束日期": "The start date must precede the end date",
+        "最小大小不能超过最大大小": "The minimum size cannot exceed the maximum",
+        "请输入有效的文件大小": "Enter a valid file size",
+        "最小 MB": "Min MB",
+        "最大 MB": "Max MB",
+        "例如 pdf, xlsx": "e.g. pdf, xlsx",
+        "文件大小": "File size",
+        "大小未知": "Unknown size",
+        "扩展名": "Extension",
+        "目录候选": "Folder suggestions",
+        "全部目录": "All folders",
+        "目录：%@": "Folder: %@",
+        "下载": "Downloads",
+        "正在建立索引…": "Building the index…",
+        "正在索引 · 已扫描 %@ 个目录": "Indexing · Folders scanned: %@",
+        "添加目录…": "Add folder…",
+        "管理目录…": "Manage folders…",
+        "授权目录…": "Allow folder access…",
+        "添加授权…": "Add folder access…",
+        "取消全部授权…": "Remove all access…",
+        "取消全部授权": "Remove all access",
+        "取消全部目录授权？": "Remove access to all folders?",
+        "取消「%@」的授权": "Remove access to %@",
+        "搜索工具": "Search tools",
+        "已授权目录": "Authorized folders",
+        "移除授权": "Remove access",
+        "移除授权后，千里眼会停止索引该目录。": "FileSight will stop indexing a folder when you remove access.",
+        "无法移除授权": "Could not remove folder access",
+        "↑ 最小在前": "↑ Smallest first",
+        "↓ 最大在前": "↓ Largest first",
+        "仅统计文件和文件夹，不含应用及拼写近似结果": "Counts include exact file and folder matches. Apps and similar spellings are separate.",
+        "无法监听目录变化；可手动刷新索引。": "Could not watch folder changes. You can refresh the index manually.",
+        "扫描进程提前退出，请重新扫描。": "The scan ended early. Refresh the index to retry.",
+        "无法创建数据库": "Could not create the database",
+        "无法注册文件名排序规则": "Could not configure file name sorting",
+        "读取连接未就绪": "The read connection is unavailable",
+        "数据库连接未就绪": "The database connection is unavailable",
+        "无法打开索引读取连接": "Could not open the index for reading",
+        "无法注册读取排序规则": "Could not configure index sorting",
+        "无法注册目录筛选": "Could not configure folder filtering",
+        "无法设置读取等待时间": "Could not configure the index read timeout",
+        " · 内存降级": " · In-memory fallback",
+        " · 快捷键 %@ 次（显示 %@ / 收起 %@）": " · Shortcut %@ presses (%@ shown / %@ hidden)",
+        " · 拼写近似": " · Similar spelling",
+        " · 正在查找文件…": " · Searching files…",
+        " · 窗口准备 %@ ms": " · Window ready in %@ ms",
+        " · 索引更新中": " · Updating index",
+        " · 结果 %@ ms / 总数 %@ ms": " · Results %@ ms / count %@ ms",
+        "%@ · 已收录 %@ 项": "%@ · %@ indexed items",
+        "%@ 个应用": "%@ apps",
+        "%@ 个文件": "%@ files",
+        "SQLite 已降级": "SQLite fallback",
+        "↑ 最早在前": "↑ Oldest first",
+        "↓ 最新在前": "↓ Newest first",
+        "代码": "Code",
+        "保存": "Save",
+        "保留": "Keep access",
+        "修改时间": "Modified",
+        "全选": "Select All",
+        "全部": "All",
+        "再显示 100 项": "Show 100 more",
+        "创建时间": "Created",
+        "刷新索引": "Refresh index",
+        "剪切": "Cut",
+        "匹配数量不含拼写近似结果": "Counts exclude similar spellings",
+        "千里眼": "FileSight",
+        "千里眼 · 点击打开菜单": "FileSight · Open menu",
+        "千里眼 · 快速搜索": "FileSight · Quick Search",
+        "千里眼菜单栏": "FileSight menu bar",
+        "千里眼设置": "FileSight Settings",
+        "取消": "Cancel",
+        "取消授权": "Remove access",
+        "取消授权…": "Remove access…",
+        "取消目录授权？": "Remove folder access?",
+        "只读搜索你选中的本地目录。授权与文件元数据索引仅保存在本机沙盒。": "FileSight searches the folders you choose with read-only access. Permissions and the metadata index stay on this Mac.",
+        "同步文件变化…": "Syncing file changes…",
+        "名称优先": "Name match",
+        "呼出快捷键": "Search shortcut",
+        "呼出搜索": "Show search",
+        "图片": "Images",
+        "在访达中显示": "Show in Finder",
+        "复制": "Copy",
+        "复制完整路径": "Copy full path",
+        "外观": "Appearance",
+        "完成": "Done",
+        "完整名称优先，其次开头匹配，再按最近修改排列": "Exact names first, then prefixes, then most recently modified",
+        "将停止文件搜索并清除已保存的目录凭证。App 搜索不受影响。": "File search will stop and saved folder permissions will be cleared. App search will still work.",
+        "尚未授权目录": "No folder access",
+        "尚未授权目录。请先从搜索面板选择目录。": "No folder access. Choose folders from the search window.",
+        "已占用，请重试": "In use. Try another.",
+        "已复制路径": "Path copied",
+        "已找到 %@ · 继续查找…": "Found %@ · Still searching…",
+        "已显示 %@ · 正在统计…": "Showing %@ · Counting…",
+        "已显示 %@ · 请继续输入": "Showing %@ · Refine your query",
+        "应用": "App",
+        "建立本地索引…": "Building local index…",
+        "开发版": "Development",
+        "快速查看": "Quick Look",
+        "打开应用": "Open app",
+        "打开登录项…": "Open Login Items…",
+        "按下快捷键": "Press shortcut",
+        "按扩展名分组，同类型内最近修改的文件在前": "Group by extension, then newest modified first",
+        "按文件类型筛选": "Filter by file type",
+        "授权下载…": "Allow Downloads…",
+        "授权只读": "Allow read-only access",
+        "排序方式": "Sort by",
+        "排除目录": "Excluded folders",
+        "排除目录…": "Excluded folders…",
+        "搜索": "Search",
+        "搜索 App 或文件名": "Search apps or file names",
+        "搜索 App 或本地文件…": "Search apps or local files…",
+        "搜索已停止，请继续输入": "Search stopped. Refine your query.",
+        "搜索结果": "Search results",
+        "搜索结果预览": "Search result previews",
+        "搜索范围": "Search scope",
+        "搜索诊断": "Search diagnostics",
+        "搜索诊断…": "Diagnostics…",
+        "文件列表": "File list",
+        "文件名": "File name",
+        "文件夹": "Folders",
+        "文件目录未授权": "Folder access needed",
+        "文件类型": "File type",
+        "文件类型筛选": "File type filter",
+        "文件：下载": "Downloads",
+        "文件：选择目录…": "Choose folders…",
+        "文档": "Docs",
+        "无法关闭登录启动": "Could not disable launch at login",
+        "无法开启登录启动": "Could not enable launch at login",
+        "无法授权目录": "Could not grant folder access",
+        "日期筛选": "Date filter",
+        "时间未知": "Unknown date",
+        "有访问提示": "Folder access issues",
+        "未找到应用 · 文件目录未授权": "No apps found · Folder access needed",
+        "本地索引暂时不可用": "Local index temporarily unavailable",
+        "查看 GitHub ↗": "Open GitHub ↗",
+        "正在同步": "Syncing",
+        "正在建库": "Building index",
+        "正在查找文件…": "Searching files…",
+        "没有匹配项": "No matching results",
+        "「%@」中没有匹配项": "No matches in %@",
+        "浅色模式": "Light",
+        "深色模式": "Dark",
+        "演示文稿": "Presentations",
+        "登录后显示在菜单栏": "Show in the menu bar after login",
+        "登录时启动": "Launch at login",
+        "目录含 %@": "Folder contains %@",
+        "目录筛选": "Folder filter",
+        "空格": "Space",
+        "粘贴": "Paste",
+        "索引与目录访问": "Index and access",
+        "索引已就绪": "Index ready",
+        "索引更新中…": "Updating index…",
+        "结果显示方式": "Result view",
+        "结果范围较大，请继续输入": "Too many results. Refine your query.",
+        "继续显示": "Show more",
+        "继续查找文件…": "Still searching…",
+        "编辑": "Edit",
+        "菜单栏": "Menu bar",
+        "表格": "Spreadsheets",
+        "视频": "Videos",
+        "设置…": "Settings…",
+        "设置快捷键": "Set shortcut",
+        "访问提示（%@ 处）": "Access issues (%@)",
+        "语言": "Language",
+        "请选择可读取的本地文件夹；未更改原有搜索范围。": "Choose a readable local folder. Your existing search scope is unchanged.",
+        "输入要从文件搜索结果隐藏的目录名，用逗号分隔，例如 .venv, node_modules。留空可恢复全部结果。": "Enter folder names to hide from file results, separated by commas, such as .venv, node_modules. Leave blank to show all results.",
+        "这个文件无法在本机预览": "This file cannot be previewed locally",
+        "退出千里眼": "Quit FileSight",
+        "部分目录未读取": "Some folders could not be read",
+        "重新打开千里眼后生效": "Reopen FileSight to apply",
+        "需 ⌘ / ⌥ / ⌃": "Use ⌘ / ⌥ / ⌃",
+        "需在系统设置中允许": "Allow in System Settings",
+        "音频": "Audio",
+        "预览": "Preview",
+    ]
+}

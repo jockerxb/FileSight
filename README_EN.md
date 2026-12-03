@@ -42,7 +42,7 @@ File search defaults to Downloads. Authorize a folder once; its read-only securi
 2. Open the app. Click **授权下载…** (Authorize Downloads), or choose a local folder from the scope menu.
 3. Type an app or filename. `Return` launches an app or reveals a file in Finder; `Esc` dismisses the panel.
 
-Right-click the menu bar icon → **设置…** (Settings) to change appearance, the shortcut, or launch at login. `⌘↑` is also Finder's parent-folder shortcut; record another combination if needed.
+Click the menu bar icon → **Settings…** to change appearance, the shortcut, or launch at login. `⌘↑` is also Finder's parent-folder shortcut; record another combination if needed.
 
 ## Requirements
 

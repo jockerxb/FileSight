@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-public enum SearchOrder: Int, CaseIterable { case relevance, modified, created, kind, name }
+public enum SearchOrder: Int, CaseIterable { case relevance, modified, created, kind, name, size }
 
 public final class SearchCancellation {
     private let lock = NSLock()
@@ -16,6 +16,7 @@ public struct QuickSearchResult {
     public let total: Int
     public let milliseconds: Double
     public let isComplete: Bool
+    public let typeCounts: FileTypeCounts?
 }
 
 public enum QuickSearch {
@@ -33,6 +34,13 @@ public enum QuickSearch {
             if x.created != y.created { return ascending ? x.created < y.created : x.created > y.created }
         case .kind:
             if x.kind != y.kind { return ascending ? x.kind < y.kind : x.kind > y.kind }
+            if x.modified != y.modified { return x.modified > y.modified }
+        case .size:
+            if x.sizeBytes != y.sizeBytes {
+                guard let left = x.sizeBytes else { return false }
+                guard let right = y.sizeBytes else { return true }
+                return ascending ? left < right : left > right
+            }
             if x.modified != y.modified { return x.modified > y.modified }
         case .name:
             if x.searchableName != y.searchableName {
@@ -65,18 +73,28 @@ public enum QuickSearch {
     public static func search(pages: [SearchPage], parsed: ParsedSearchQuery, order: SearchOrder, ascending: Bool, limit: Int,
                               cancellation: SearchCancellation = SearchCancellation(), timeLimit: TimeInterval? = nil,
                               progressInterval: TimeInterval = 0.15,
+                              spellingFallback: Bool = false,
+                              collectTypeCounts: Bool = false,
                               progress: ((QuickSearchResult) -> Void)? = nil) -> QuickSearchResult? {
         let started = ProcessInfo.processInfo.systemUptime
         let needle = FileEntry.normalize(parsed.text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !needle.contains("\0"), limit > 0, !needle.isEmpty || parsed.hasFilters else {
-            return QuickSearchResult(rows: [], total: 0, milliseconds: 0, isComplete: true)
+            return QuickSearchResult(rows: [], total: 0, milliseconds: 0, isComplete: true,
+                                     typeCounts: collectTypeCounts ? FileTypeCounts() : nil)
         }
         let tokens = needle.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let alternatives = spellingFallback ? SpellingFallback.adjacentSwaps(for: needle).map { Array($0.utf8CString) } : []
+        if spellingFallback && alternatives.isEmpty {
+            return QuickSearchResult(rows: [], total: 0, milliseconds: 0, isComplete: true, typeCounts: nil)
+        }
         let allowPhonetic = !needle.unicodeScalars.contains { scalar in
             switch scalar.value { case 0x3400...0x9FFF, 0x20000...0x2FA1F: return true; default: return false }
         }
         let mask = NameFingerprint(words: tokens)
         let words = tokens.map { Array($0.utf8CString) }
+        let visibleKinds = parsed.matchingKinds
+        let candidateKinds = collectTypeCounts ? parsed.matchingKinds(includingSelection: false) : visibleKinds
+        var typeCounts = collectTypeCounts ? FileTypeCounts() : nil
         var heap: [Match] = []
         heap.reserveCapacity(min(limit, 4096))
         var total = 0, visited = 0
@@ -87,7 +105,7 @@ public enum QuickSearch {
         func result(isComplete: Bool) -> QuickSearchResult {
             QuickSearchResult(rows: heap.sorted(by: better).map(\.entry), total: total,
                               milliseconds: (ProcessInfo.processInfo.systemUptime - started) * 1000,
-                              isComplete: isComplete)
+                              isComplete: isComplete, typeCounts: isComplete ? typeCounts : nil)
         }
         pageLoop: for page in pages {
             for offset in page.entries.indices {
@@ -99,17 +117,24 @@ public enum QuickSearch {
                         break pageLoop
                     }
                 }
-                if !tokens.isEmpty && !page.fingerprints[offset].canContain(mask) &&
+                if !spellingFallback && !tokens.isEmpty && !page.fingerprints[offset].canContain(mask) &&
                     !(allowPhonetic && page.phoneticFingerprints[offset].canContain(mask)) { continue }
                 let entry = page.entries[offset]
-                guard parsed.matches(entry) else { continue }
+                guard parsed.matches(entry, kinds: candidateKinds) else { continue }
                 // Both sides are normalized Unicode. UTF-8 literal matching is
                 // equivalent here and avoids Foundation's per-record search
                 // machinery. POSIX filenames cannot contain a NUL byte.
                 let matches = entry.searchableText.withCString { name in
-                    words.allSatisfy { word in word.withUnsafeBufferPointer { strstr(name, $0.baseAddress!) != nil } }
+                    if spellingFallback {
+                        return alternatives.contains { word in word.withUnsafeBufferPointer { strstr(name, $0.baseAddress!) != nil } }
+                    }
+                    return words.allSatisfy { word in word.withUnsafeBufferPointer { strstr(name, $0.baseAddress!) != nil } }
                 }
                 guard matches else { continue }
+                if collectTypeCounts {
+                    typeCounts?.add(1, kind: entry.kind)
+                    if !visibleKinds.contains(entry.kind) { continue }
+                }
                 total += 1
                 let rank: Int
                 if order == .relevance {

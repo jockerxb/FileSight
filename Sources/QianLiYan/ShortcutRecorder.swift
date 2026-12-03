@@ -15,19 +15,19 @@ final class ShortcutRecorder: NSButton {
         target = self
         action = #selector(beginRecording)
         widthAnchor.constraint(equalToConstant: 106).isActive = true
-        setAccessibilityLabel("呼出快捷键")
+        setAccessibilityLabel(L10n.text("呼出快捷键"))
         showCurrent()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var acceptsFirstResponder: Bool { true }
 
-    private func showCurrent() { title = shortcut?.label ?? "设置快捷键" }
+    private func showCurrent() { title = shortcut?.label ?? L10n.text("设置快捷键") }
 
     @objc private func beginRecording() {
         guard !recording, let window else { return }
         window.makeFirstResponder(self)
         recording = true
-        title = "按下快捷键"
+        title = L10n.text("按下快捷键")
         onRecording?(true)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, self.recording else { return event }
@@ -44,14 +44,14 @@ final class ShortcutRecorder: NSButton {
                 return nil
             }
             guard let next = LauncherShortcut.recorded(from: event) else {
-                self.title = "需 ⌘ / ⌥ / ⌃"
+                self.title = L10n.text("需 ⌘ / ⌥ / ⌃")
                 return nil
             }
             if self.onCommit?(next) == true {
                 self.shortcut = next
                 self.cancelRecording()
             } else {
-                self.title = "已占用，请重试"
+                self.title = L10n.text("已占用，请重试")
             }
             return nil
         }
