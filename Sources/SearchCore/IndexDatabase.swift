@@ -8,6 +8,7 @@ public struct DatabaseSearchResult {
     public let rows: [FileEntry]
     public let hasMore: Bool
     public let milliseconds: Double
+    public let usedSpellingFallback: Bool
 }
 
 public enum IndexDatabaseError: LocalizedError {
@@ -24,10 +25,11 @@ public enum IndexDatabaseError: LocalizedError {
 
 /// Local-only metadata database. File contents are never read or stored.
 public final class IndexDatabase {
-    private enum Bind { case text(String), double(Double), int(Int64) }
-    private static let schemaVersion = 3
+    private enum Bind { case text(String), double(Double), int(Int64), null }
+    private static let schemaVersion = 5
     private let lock = NSLock()
     private let readLock = NSLock()
+    private let countLock = NSLock()
     private var handle: OpaquePointer?
     private var readHandle: OpaquePointer?
     private var cachedStatements: [String: OpaquePointer] = [:]
@@ -40,10 +42,12 @@ public final class IndexDatabase {
                                                 attributes: [.posixPermissions: 0o700])
         var database: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        guard sqlite3_open_v2(url.path, &database, flags, nil) == SQLITE_OK, let database else {
+        let openStatus = sqlite3_open_v2(url.path, &database, flags, nil)
+        guard openStatus == SQLITE_OK, let database else {
             let message = database.map { String(cString: sqlite3_errmsg($0)) } ?? "无法创建数据库"
+            let code = database.map(sqlite3_extended_errcode) ?? openStatus
             if let database { sqlite3_close(database) }
-            throw IndexDatabaseError.sqlite(code: database.map(sqlite3_extended_errcode) ?? SQLITE_CANTOPEN, message: message)
+            throw IndexDatabaseError.sqlite(code: code, message: message)
         }
         handle = database
         do {
@@ -69,6 +73,8 @@ public final class IndexDatabase {
             Self.protectFiles(at: url)
         } catch {
             if let readHandle { sqlite3_close(readHandle); self.readHandle = nil }
+            for statement in cachedStatements.values { sqlite3_finalize(statement) }
+            cachedStatements.removeAll()
             sqlite3_close(database); handle = nil
             throw error
         }
@@ -88,7 +94,7 @@ public final class IndexDatabase {
         }
         catch { throw error }
     }
-    public var fileCount: Int { lock.lock(); defer { lock.unlock() }; return storedCount }
+    public var fileCount: Int { countLock.withLock { storedCount } }
     public var storageBytes: Int64 {
         [url.path, url.path + "-wal", url.path + "-shm"].reduce(0) { total, path in
             let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -96,33 +102,50 @@ public final class IndexDatabase {
         }
     }
 
-    /// Returns true only for a completed cache belonging to exactly these roots.
+    /// Returns true when every selected root already has a completed index.
     public func prepare(roots: [ScanRoot], forceRebuild: Bool = false) throws -> Bool {
+        try prepareForScan(roots: roots, forceRebuild: forceRebuild).isEmpty
+    }
+
+    func prepareForScan(roots: [ScanRoot], forceRebuild: Bool) throws -> Set<String> {
         lock.lock(); defer { lock.unlock() }
-        let expected = roots.sorted { $0.path < $1.path }.map {
-            ($0.path, Int64($0.identity?.device ?? 0), String($0.identity?.inode ?? 0))
+        let expected = Dictionary(roots.map {
+            ($0.path, (Int64($0.identity?.device ?? 0), String($0.identity?.inode ?? 0)))
+        }, uniquingKeysWith: { _, latest in latest })
+        var actual: [String: (Int64, String)] = [:]
+        try rows("SELECT path,device,inode FROM roots") { statement in
+            actual[columnText(statement, 0)] = (sqlite3_column_int64(statement, 1), columnText(statement, 2))
         }
-        var actual: [(String, Int64, String)] = []
-        try rows("SELECT path,device,inode FROM roots ORDER BY path") { statement in
-            actual.append((columnText(statement, 0), sqlite3_column_int64(statement, 1), columnText(statement, 2)))
-        }
-        let same = actual.count == expected.count && zip(actual, expected).allSatisfy {
-            $0.0.0 == $0.1.0 && $0.0.1 == $0.1.1 && $0.0.2 == $0.1.2
-        }
-        let complete = try meta("complete") == "1"
-        if forceRebuild || !same || !complete {
+        var pending: Set<String> = []
+        try rows("SELECT path FROM pending_roots") { pending.insert(columnText($0, 0)) }
+        let cacheValid = try meta("complete") == "1"
+        let reset = forceRebuild || !cacheValid
+        let removed = actual.compactMap { path, identity in expected[path].map { $0 == identity } == true ? nil : path }
+        let added = expected.compactMap { path, identity in actual[path].map { $0 == identity } == true ? nil : path }
+        let backfill = try meta("sizeBackfill") == "1"
+        pending.formIntersection(expected.keys)
+        pending.formUnion(reset || backfill ? Array(expected.keys) : added)
+        var removedCount = 0
+        if reset || !removed.isEmpty || !added.isEmpty || backfill {
             try transaction {
-                try clearDataLocked()
-                for root in expected {
-                    try run("INSERT INTO roots(path,device,inode) VALUES(?,?,?)",
-                            [.text(root.0), .int(root.1), .text(root.2)])
+                if reset { try clearDataLocked() }
+                else {
+                    for path in removed {
+                        removedCount += try deleteSubtree(path)
+                        try run("DELETE FROM roots WHERE path=?", [.text(path)])
+                    }
                 }
+                for path in reset ? Array(expected.keys) : added {
+                    guard let (device, inode) = expected[path] else { continue }
+                    try run("INSERT INTO roots(path,device,inode) VALUES(?,?,?)", [.text(path), .int(device), .text(inode)])
+                }
+                try execute("DELETE FROM pending_roots")
+                for path in pending { try run("INSERT INTO pending_roots(path) VALUES(?)", [.text(path)]) }
             }
-            storedCount = 0
+            countLock.withLock { storedCount = reset ? 0 : storedCount - removedCount }
             Self.protectFiles(at: url)
-            return false
         }
-        return true
+        return pending
     }
 
     public var checkpoint: UInt64 {
@@ -130,11 +153,20 @@ public final class IndexDatabase {
         return UInt64((try? meta("checkpoint")) ?? "0") ?? 0
     }
 
+    public var needsSizeBackfill: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (try? meta("sizeBackfill")) == "1"
+    }
+
     public func finishUpdate(checkpoint: UInt64, complete: Bool) throws {
         lock.lock(); defer { lock.unlock() }
         try transaction {
             try setMeta("checkpoint", String(checkpoint))
-            if complete { try setMeta("complete", "1") }
+            if complete {
+                try execute("DELETE FROM pending_roots")
+                try setMeta("complete", "1")
+                try setMeta("sizeBackfill", "0")
+            }
         }
         Self.protectFiles(at: url)
     }
@@ -150,7 +182,7 @@ public final class IndexDatabase {
     public func clearAll() throws {
         lock.lock(); defer { lock.unlock() }
         try transaction { try clearDataLocked() }
-        storedCount = 0
+        countLock.withLock { storedCount = 0 }
     }
 
     /// Diffs one directory listing. Unchanged rows keep their FTS and short-token
@@ -177,11 +209,12 @@ public final class IndexDatabase {
                         [.text(child), .text(path), .int(Int64(identity.device)), .text(String(identity.inode))])
             }
             var existing: [String: StoredFile] = [:]
-            try rows("SELECT id,path,name_norm,phonetic,search_text,kind,modified,created FROM files WHERE scan_dir=?", [.text(path)]) { statement in
+            try rows("SELECT id,path,name_norm,phonetic,search_text,kind,modified,created,size_bytes FROM files WHERE scan_dir=?", [.text(path)]) { statement in
                 let item = StoredFile(id: sqlite3_column_int64(statement, 0), path: columnText(statement, 1),
                                       name: columnText(statement, 2), phonetic: columnText(statement, 3),
                                       searchText: columnText(statement, 4), kind: columnText(statement, 5),
-                                      modified: sqlite3_column_double(statement, 6), created: sqlite3_column_double(statement, 7))
+                                      modified: sqlite3_column_double(statement, 6), created: sqlite3_column_double(statement, 7),
+                                      sizeBytes: nullableInteger(statement, 8))
                 existing[item.path] = item
             }
             var incoming: [String: FileEntry] = [:]
@@ -191,14 +224,20 @@ public final class IndexDatabase {
             }
             for entry in incoming.values {
                 if let old = existing[entry.path] {
-                    if !old.matches(entry) { try update(entry, id: old.id, scanDirectory: path) }
+                    if !old.matchesSearchFields(entry) {
+                        try update(entry, id: old.id, scanDirectory: path)
+                    } else if !old.matchesMetadata(entry) {
+                        try run("UPDATE files SET modified=?,created=?,size_bytes=? WHERE id=?",
+                                [.double(entry.modified.timeIntervalSince1970), .double(entry.created.timeIntervalSince1970),
+                                 entry.sizeBytes.map(Bind.int) ?? .null, .int(old.id)])
+                    }
                 } else {
                     try insert(entry, scanDirectory: path); added += 1
                 }
             }
             try replaceScanErrorsLocked(path: path, errors: errors)
         }
-        storedCount += added - removed
+        countLock.withLock { storedCount += added - removed }
         Self.protectFiles(at: url)
         return changed
     }
@@ -218,51 +257,148 @@ public final class IndexDatabase {
     }
 
     public func search(parsed: ParsedSearchQuery, order: SearchOrder, ascending: Bool, limit: Int,
+                       allowSpellingFallback: Bool = false,
                        cancellation: SearchCancellation = SearchCancellation()) throws -> DatabaseSearchResult? {
-        let started = ProcessInfo.processInfo.systemUptime
-        readLock.lock(); defer { readLock.unlock() }
-        guard let readHandle else { throw IndexDatabaseError.sqlite(code: SQLITE_MISUSE, message: "读取连接未就绪") }
-        guard !cancellation.cancelled else { return nil }
-        let plan = queryPlan(parsed: parsed)
-        var binds = plan.binds
-        let orderSQL = ordering(parsed: parsed, order: order, ascending: ascending, binds: &binds)
-        binds.append(.int(Int64(limit + 1)))
-        let sql = plan.prefix + "SELECT f.path,f.modified,f.created,f.kind,f.name_norm,f.phonetic,f.search_text " +
-            plan.from + plan.whereSQL + orderSQL + " LIMIT ?"
-        var found: [FileEntry] = []
-        try withCancellation(cancellation, on: readHandle) {
-            try rows(sql, binds, on: readHandle) { statement in
-                found.append(FileEntry(path: columnText(statement, 0),
-                                       modified: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
-                                       created: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
-                                       kind: columnText(statement, 3), searchableName: columnText(statement, 4),
-                                       searchablePhonetic: columnText(statement, 5), searchableText: columnText(statement, 6)))
-            }
+        try withReadConnection(cancellation) { reader in
+            try readSearchPage(parsed: parsed, order: order, ascending: ascending, limit: limit,
+                               allowSpellingFallback: allowSpellingFallback, cancellation: cancellation, on: reader)
         }
+    }
+
+    /// Delivers the first page before counting, using the same SQLite snapshot
+    /// for both even if a background scan commits new metadata in between.
+    public func searchWithCounts(parsed: ParsedSearchQuery, order: SearchOrder, ascending: Bool, limit: Int,
+                                 allowSpellingFallback: Bool = false, cancellation: SearchCancellation,
+                                 didReadPage: (DatabaseSearchResult) throws -> Void) throws -> (total: Int, types: FileTypeCounts, milliseconds: Double)? {
+        try withReadConnection(cancellation) { reader in
+            try execute("BEGIN", on: reader)
+            defer { try? execute("ROLLBACK", on: reader) }
+            guard let page = try readSearchPage(parsed: parsed, order: order, ascending: ascending, limit: limit,
+                                                allowSpellingFallback: allowSpellingFallback,
+                                                cancellation: cancellation, on: reader) else { return nil }
+            try didReadPage(page)
+            guard !cancellation.cancelled else { return nil }
+            let started = ProcessInfo.processInfo.systemUptime
+            let types = try readTypeCounts(parsed: parsed, cancellation: cancellation, on: reader)
+            let total = page.usedSpellingFallback
+                ? try readCount(parsed: parsed, spellingFallback: true, cancellation: cancellation, on: reader)
+                : types.count(matching: parsed.matchingKinds)
+            guard !cancellation.cancelled else { return nil }
+            return (total, types, (ProcessInfo.processInfo.systemUptime - started) * 1000)
+        }
+    }
+
+    private func readSearchPage(parsed: ParsedSearchQuery, order: SearchOrder, ascending: Bool, limit: Int,
+                                allowSpellingFallback: Bool, cancellation: SearchCancellation,
+                                on reader: OpaquePointer) throws -> DatabaseSearchResult? {
+        let started = ProcessInfo.processInfo.systemUptime
+        func readPage(spellingFallback: Bool) throws -> [FileEntry] {
+            let plan = queryPlan(parsed: parsed, spellingFallback: spellingFallback)
+            var binds = plan.binds
+            let orderSQL = ordering(parsed: parsed, order: order, ascending: ascending, binds: &binds)
+            binds.append(.int(Int64(limit + 1)))
+            let sql = plan.prefix + "SELECT f.path,f.modified,f.created,f.kind,f.name_norm,f.phonetic,f.search_text,f.size_bytes " +
+                plan.from + plan.whereSQL + orderSQL + " LIMIT ?"
+            var found: [FileEntry] = []
+            try withCancellation(cancellation, on: reader) {
+                try rows(sql, binds, on: reader) { statement in
+                    found.append(FileEntry(path: columnText(statement, 0),
+                                           modified: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+                                           created: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
+                                           kind: columnText(statement, 3), sizeBytes: nullableInteger(statement, 7),
+                                           searchableName: columnText(statement, 4),
+                                           searchablePhonetic: columnText(statement, 5), searchableText: columnText(statement, 6)))
+                }
+            }
+            return found
+        }
+        var found = try readPage(spellingFallback: false)
+        let usedSpellingFallback = found.isEmpty && !cancellation.cancelled && allowSpellingFallback &&
+            !SpellingFallback.adjacentSwaps(for: parsed.text).isEmpty
+        if usedSpellingFallback { found = try readPage(spellingFallback: true) }
         guard !cancellation.cancelled else { return nil }
         let more = found.count > limit
         if more { found.removeLast(found.count - limit) }
         return DatabaseSearchResult(rows: found, hasMore: more,
-                                    milliseconds: (ProcessInfo.processInfo.systemUptime - started) * 1000)
+                                    milliseconds: (ProcessInfo.processInfo.systemUptime - started) * 1000,
+                                    usedSpellingFallback: usedSpellingFallback)
     }
 
-    public func count(parsed: ParsedSearchQuery, cancellation: SearchCancellation = SearchCancellation()) throws -> Int? {
+    public func count(parsed: ParsedSearchQuery, spellingFallback: Bool = false,
+                      cancellation: SearchCancellation = SearchCancellation()) throws -> Int? {
+        try withReadConnection(cancellation) { reader in
+            let result = try readCount(parsed: parsed, spellingFallback: spellingFallback, cancellation: cancellation, on: reader)
+            return cancellation.cancelled ? nil : result
+        }
+    }
+
+    private func readCount(parsed: ParsedSearchQuery, spellingFallback: Bool,
+                           cancellation: SearchCancellation, on reader: OpaquePointer) throws -> Int {
+        let plan = queryPlan(parsed: parsed, spellingFallback: spellingFallback)
+        return try withCancellation(cancellation, on: reader) {
+            try scalarInt(plan.prefix + "SELECT COUNT(*) " + plan.from + plan.whereSQL, plan.binds, on: reader)
+        }
+    }
+
+    public func typeCounts(parsed: ParsedSearchQuery, cancellation: SearchCancellation = SearchCancellation()) throws -> FileTypeCounts? {
+        try withReadConnection(cancellation) { reader in
+            let result = try readTypeCounts(parsed: parsed, cancellation: cancellation, on: reader)
+            return cancellation.cancelled ? nil : result
+        }
+    }
+
+    public func directoryCandidates(matching fragment: String, within directory: String? = nil,
+                                    excluding excluded: [String] = [], limit: Int = 5) throws -> [String] {
+        try withReadConnection(SearchCancellation()) { reader in
+            let needle = FileEntry.normalize(fragment)
+            var binds: [Bind] = [.text(needle), .text(needle)]
+            var conditions = ["kind='文件夹'", "(?='' OR instr(name_norm,?)>0)"]
+            if let directory {
+                let prefix = ParsedSearchQuery.directoryPrefix(directory)
+                conditions.append("path>=? AND path<?")
+                binds += [.text(prefix), .text(String(prefix.dropLast()) + "0")]
+            }
+            for name in excluded {
+                conditions.append("NOT filesight_folder(path,?,0)")
+                binds.append(.text(name))
+            }
+            binds += [.text(needle), .int(Int64(max(0, limit)))]
+            var found: [String] = []
+            try rows("SELECT path FROM files WHERE " + conditions.joined(separator: " AND ") +
+                     " ORDER BY name_norm=? DESC,length(path),path LIMIT ?", binds, on: reader) { statement in
+                found.append(columnText(statement, 0))
+            }
+            return found
+        } ?? []
+    }
+
+    private func readTypeCounts(parsed: ParsedSearchQuery, cancellation: SearchCancellation,
+                                on reader: OpaquePointer) throws -> FileTypeCounts {
+        let plan = queryPlan(parsed: parsed, spellingFallback: false, includeTypeScope: false)
+        var counts = FileTypeCounts()
+        try withCancellation(cancellation, on: reader) {
+            try rows(plan.prefix + "SELECT f.kind, COUNT(*) " + plan.from + plan.whereSQL + "GROUP BY f.kind",
+                     plan.binds, on: reader) { statement in
+                counts.add(Int(sqlite3_column_int64(statement, 1)), kind: columnText(statement, 0))
+            }
+        }
+        return counts
+    }
+
+    private func withReadConnection<T>(_ cancellation: SearchCancellation,
+                                       _ body: (OpaquePointer) throws -> T?) throws -> T? {
         readLock.lock(); defer { readLock.unlock() }
         guard let readHandle else { throw IndexDatabaseError.sqlite(code: SQLITE_MISUSE, message: "读取连接未就绪") }
         guard !cancellation.cancelled else { return nil }
-        let plan = queryPlan(parsed: parsed)
-        var value = 0
-        try withCancellation(cancellation, on: readHandle) {
-            value = try scalarInt(plan.prefix + "SELECT COUNT(*) " + plan.from + plan.whereSQL, plan.binds, on: readHandle)
-        }
-        return cancellation.cancelled ? nil : value
+        return try body(readHandle)
     }
 
     private struct QueryPlan { let prefix: String; let from: String; let whereSQL: String; let binds: [Bind] }
 
-    private func queryPlan(parsed: ParsedSearchQuery) -> QueryPlan {
+    private func queryPlan(parsed: ParsedSearchQuery, spellingFallback: Bool, includeTypeScope: Bool = true) -> QueryPlan {
         let normalized = FileEntry.normalize(parsed.text.trimmingCharacters(in: .whitespacesAndNewlines))
-        let tokens = normalized.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let tokens = spellingFallback ? SpellingFallback.adjacentSwaps(for: normalized)
+            : normalized.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         var selects: [String] = [], binds: [Bind] = []
         for token in tokens {
             if token.count <= 2 {
@@ -273,19 +409,45 @@ public final class IndexDatabase {
                 binds.append(.text("\"" + token.replacingOccurrences(of: "\"", with: "\"\"") + "\""))
             }
         }
-        let prefix = selects.isEmpty ? "" : "WITH candidates(id) AS (" + selects.joined(separator: " INTERSECT ") + ") "
+        let separator = spellingFallback ? " UNION " : " INTERSECT "
+        let prefix = selects.isEmpty ? "" : "WITH candidates(id) AS (" + selects.joined(separator: separator) + ") "
         let from = selects.isEmpty ? "FROM files f " : "FROM files f JOIN candidates c ON c.id=f.id "
         var clauses: [String] = []
-        if !parsed.categories.isEmpty {
-            let kinds = Set(parsed.categories.flatMap(\.indexedKinds))
-            clauses.append("f.kind IN (" + Array(repeating: "?", count: kinds.count).joined(separator: ",") + ")")
-            binds.append(contentsOf: kinds.sorted().map(Bind.text))
+        let kindFilter = parsed.matchingKinds(includingSelection: includeTypeScope)
+        if let kinds = kindFilter.included {
+            if kinds.isEmpty { clauses.append("0") }
+            else {
+                clauses.append("f.kind IN (" + Array(repeating: "?", count: kinds.count).joined(separator: ",") + ")")
+                binds.append(contentsOf: kinds.sorted().map(Bind.text))
+            }
         }
-        if let date = parsed.date {
+        if !kindFilter.excluded.isEmpty {
+            clauses.append("f.kind NOT IN (" + Array(repeating: "?", count: kindFilter.excluded.count).joined(separator: ",") + ")")
+            binds.append(contentsOf: kindFilter.excluded.sorted().map(Bind.text))
+        }
+        for date in parsed.dateFilters {
             let column = date.basis == .modified ? "f.modified" : "f.created"
             clauses.append("\(column)>=? AND \(column)<?")
             binds.append(.double(date.start.timeIntervalSince1970)); binds.append(.double(date.end.timeIntervalSince1970))
         }
+        if let minimum = parsed.filters.minimumBytes { clauses.append("f.size_bytes>=?"); binds.append(.int(minimum)) }
+        if let maximum = parsed.filters.maximumBytes { clauses.append("f.size_bytes<=?"); binds.append(.int(maximum)) }
+        for directory in parsed.exactDirectories {
+            let prefix = ParsedSearchQuery.directoryPrefix(directory)
+            clauses.append("f.path>=? AND f.path<?")
+            binds += [.text(prefix), .text(String(prefix.dropLast()) + "0")]
+        }
+        let parentPath = "substr(f.path,1,length(f.path)-length(f.name))"
+        let directoryPath = "CASE WHEN f.kind='文件夹' THEN f.path ELSE \(parentPath) END"
+        if let folder = parsed.folder {
+            clauses.append("filesight_folder(\(directoryPath),?,1)")
+            binds.append(.text(folder))
+        }
+        for excluded in parsed.excludedFolders {
+            clauses.append("NOT filesight_folder(\(directoryPath),?,0)")
+            binds.append(.text(excluded))
+        }
+        if spellingFallback && tokens.isEmpty { clauses.append("0") }
         return QueryPlan(prefix: prefix, from: from,
                          whereSQL: clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ") + " ", binds: binds)
     }
@@ -303,15 +465,16 @@ public final class IndexDatabase {
         case .created: return "ORDER BY f.created \(direction),f.name_norm COLLATE FILESIGHT_NAME ASC,f.path ASC"
         case .kind: return "ORDER BY f.kind \(direction),f.modified DESC,f.name_norm COLLATE FILESIGHT_NAME ASC,f.path ASC"
         case .name: return "ORDER BY f.name_norm COLLATE FILESIGHT_NAME \(direction),f.path ASC"
+        case .size: return "ORDER BY f.size_bytes IS NULL,f.size_bytes \(direction),f.modified DESC,f.name_norm COLLATE FILESIGHT_NAME ASC,f.path ASC"
         }
     }
 
     private func insert(_ entry: FileEntry, scanDirectory: String) throws {
         let stem = FileEntry.normalize((entry.name as NSString).deletingPathExtension)
-        try run("INSERT INTO files(path,scan_dir,name,name_norm,stem_norm,phonetic,search_text,kind,modified,created) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        try run("INSERT INTO files(path,scan_dir,name,name_norm,stem_norm,phonetic,search_text,kind,modified,created,size_bytes) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 [.text(entry.path), .text(scanDirectory), .text(entry.name), .text(entry.searchableName),
                  .text(stem), .text(entry.searchablePhonetic), .text(entry.searchableText), .text(entry.kind),
-                 .double(entry.modified.timeIntervalSince1970), .double(entry.created.timeIntervalSince1970)])
+                 .double(entry.modified.timeIntervalSince1970), .double(entry.created.timeIntervalSince1970), entry.sizeBytes.map(Bind.int) ?? .null])
         try insertTokens(for: entry, identifier: sqlite3_last_insert_rowid(handle))
     }
 
@@ -324,19 +487,25 @@ public final class IndexDatabase {
         let kind: String
         let modified: Double
         let created: Double
+        let sizeBytes: Int64?
 
-        func matches(_ entry: FileEntry) -> Bool {
+        func matchesSearchFields(_ entry: FileEntry) -> Bool {
             name == entry.searchableName && phonetic == entry.searchablePhonetic && searchText == entry.searchableText &&
-                kind == entry.kind && modified == entry.modified.timeIntervalSince1970 && created == entry.created.timeIntervalSince1970
+                kind == entry.kind
+        }
+
+        func matchesMetadata(_ entry: FileEntry) -> Bool {
+            modified == entry.modified.timeIntervalSince1970 && created == entry.created.timeIntervalSince1970 && sizeBytes == entry.sizeBytes
         }
     }
 
     private func update(_ entry: FileEntry, id: Int64, scanDirectory: String) throws {
         let stem = FileEntry.normalize((entry.name as NSString).deletingPathExtension)
-        try run("UPDATE files SET path=?,scan_dir=?,name=?,name_norm=?,stem_norm=?,phonetic=?,search_text=?,kind=?,modified=?,created=? WHERE id=?",
+        try run("UPDATE files SET path=?,scan_dir=?,name=?,name_norm=?,stem_norm=?,phonetic=?,search_text=?,kind=?,modified=?,created=?,size_bytes=? WHERE id=?",
                 [.text(entry.path), .text(scanDirectory), .text(entry.name), .text(entry.searchableName), .text(stem),
                  .text(entry.searchablePhonetic), .text(entry.searchableText), .text(entry.kind),
-                 .double(entry.modified.timeIntervalSince1970), .double(entry.created.timeIntervalSince1970), .int(id)])
+                 .double(entry.modified.timeIntervalSince1970), .double(entry.created.timeIntervalSince1970),
+                 entry.sizeBytes.map(Bind.int) ?? .null, .int(id)])
         try run("DELETE FROM short_tokens WHERE file_id=?", [.int(id)])
         try insertTokens(for: entry, identifier: id)
     }
@@ -368,22 +537,32 @@ public final class IndexDatabase {
     }
 
     private func deleteSubtree(_ path: String) throws -> Int {
-        let prefix = escapedLike(path) + "/%"
-        try run("DELETE FROM files WHERE path=? OR path LIKE ? ESCAPE '\\'", [.text(path), .text(prefix)])
+        // "/" and "0" are consecutive in binary ordering, so only exact
+        // descendants fall in this range, even on case-sensitive volumes.
+        let bounds: [Bind] = [.text(path), .text(path + "/"), .text(path + "0")]
+        try run("DELETE FROM files WHERE path=? OR (path>=? AND path<?)", bounds)
         let removed = Int(sqlite3_changes(handle))
-        try run("DELETE FROM directories WHERE path=? OR path LIKE ? ESCAPE '\\'", [.text(path), .text(prefix)])
-        try run("DELETE FROM scan_errors WHERE scan_dir=? OR scan_dir LIKE ? ESCAPE '\\'", [.text(path), .text(prefix)])
+        try run("DELETE FROM directories WHERE path=? OR (path>=? AND path<?)", bounds)
+        try run("DELETE FROM scan_errors WHERE scan_dir=? OR (scan_dir>=? AND scan_dir<?)", bounds)
         return removed
     }
 
     private func ensureSchema() throws {
         let version = try scalarInt("PRAGMA user_version")
-        if version != Self.schemaVersion {
-            try execute("DROP TABLE IF EXISTS short_tokens; DROP TABLE IF EXISTS file_fts; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS directories; DROP TABLE IF EXISTS scan_errors; DROP TABLE IF EXISTS roots; DROP TABLE IF EXISTS meta")
+        if version == 3 || version == 4 {
+            try transaction {
+                if version == 3 { try execute("ALTER TABLE files ADD COLUMN size_bytes INTEGER") }
+                try execute("DROP TRIGGER IF EXISTS files_au")
+                try setMeta("sizeBackfill", "1")
+                try execute("PRAGMA user_version=5")
+            }
+        } else if version != Self.schemaVersion {
+            try execute("DROP TABLE IF EXISTS short_tokens; DROP TABLE IF EXISTS file_fts; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS directories; DROP TABLE IF EXISTS scan_errors; DROP TABLE IF EXISTS roots; DROP TABLE IF EXISTS pending_roots; DROP TABLE IF EXISTS meta")
         }
         try execute("""
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY,device INTEGER NOT NULL,inode TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS pending_roots(path TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS directories(path TEXT PRIMARY KEY,parent TEXT NOT NULL,device INTEGER NOT NULL,inode TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS directories_parent ON directories(parent);
             CREATE TABLE IF NOT EXISTS scan_errors(
@@ -392,7 +571,7 @@ public final class IndexDatabase {
             CREATE TABLE IF NOT EXISTS files(
               id INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE,scan_dir TEXT NOT NULL,name TEXT NOT NULL,
               name_norm TEXT NOT NULL,stem_norm TEXT NOT NULL,phonetic TEXT NOT NULL,search_text TEXT NOT NULL,kind TEXT NOT NULL,
-              modified REAL NOT NULL,created REAL NOT NULL);
+              modified REAL NOT NULL,created REAL NOT NULL,size_bytes INTEGER);
             CREATE INDEX IF NOT EXISTS files_scan_dir ON files(scan_dir);
             CREATE INDEX IF NOT EXISTS files_kind_modified ON files(kind,modified DESC);
             CREATE INDEX IF NOT EXISTS files_modified ON files(modified DESC);
@@ -408,18 +587,18 @@ public final class IndexDatabase {
             CREATE TRIGGER IF NOT EXISTS files_ad AFTER DELETE ON files BEGIN
               INSERT INTO file_fts(file_fts,rowid,search_text) VALUES('delete',old.id,old.search_text);
             END;
-            CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE ON files BEGIN
+            CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE OF search_text ON files BEGIN
               INSERT INTO file_fts(file_fts,rowid,search_text) VALUES('delete',old.id,old.search_text);
               INSERT INTO file_fts(rowid,search_text) VALUES(new.id,new.search_text);
             END;
-            PRAGMA user_version=3;
+            PRAGMA user_version=5;
             """)
         if try meta("complete") == nil { try setMeta("complete", "0") }
         if try meta("checkpoint") == nil { try setMeta("checkpoint", "0") }
     }
 
     private func clearDataLocked() throws {
-        try execute("DELETE FROM short_tokens; DELETE FROM files; DELETE FROM directories; DELETE FROM scan_errors; DELETE FROM roots")
+        try execute("DELETE FROM short_tokens; DELETE FROM files; DELETE FROM directories; DELETE FROM scan_errors; DELETE FROM roots; DELETE FROM pending_roots")
         try setMeta("complete", "0"); try setMeta("checkpoint", "0")
     }
 
@@ -494,17 +673,19 @@ public final class IndexDatabase {
             case .text(let text): code = sqlite3_bind_text(statement, index, text, -1, sqliteTransient)
             case .double(let value): code = sqlite3_bind_double(statement, index, value)
             case .int(let value): code = sqlite3_bind_int64(statement, index, value)
+            case .null: code = sqlite3_bind_null(statement, index)
             }
             if code != SQLITE_OK { throw failure() }
         }
     }
 
-    private func execute(_ sql: String) throws {
+    private func execute(_ sql: String, on supplied: OpaquePointer? = nil) throws {
+        guard let database = supplied ?? handle else { throw failure() }
         var message: UnsafeMutablePointer<CChar>?
-        let code = sqlite3_exec(handle, sql, nil, nil, &message)
+        let code = sqlite3_exec(database, sql, nil, nil, &message)
         guard code == SQLITE_OK else {
-            let text = message.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(handle))
-            sqlite3_free(message); throw IndexDatabaseError.sqlite(code: sqlite3_extended_errcode(handle), message: text)
+            let text = message.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(database))
+            sqlite3_free(message); throw IndexDatabaseError.sqlite(code: sqlite3_extended_errcode(database), message: text)
         }
     }
 
@@ -515,6 +696,9 @@ public final class IndexDatabase {
     }
     private func columnText(_ statement: OpaquePointer, _ index: Int32) -> String {
         sqlite3_column_text(statement, index).map { String(cString: $0) } ?? ""
+    }
+    private func nullableInteger(_ statement: OpaquePointer, _ index: Int32) -> Int64? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, index)
     }
     private func escapedLike(_ value: String) -> String {
         value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%")
@@ -548,6 +732,19 @@ public final class IndexDatabase {
             }, nil)
             guard collation == SQLITE_OK else {
                 throw IndexDatabaseError.sqlite(code: collation, message: "无法注册读取排序规则")
+            }
+            let folderMatch = sqlite3_create_function_v2(database, "filesight_folder", 3, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                nil, { context, _, values in
+                    guard let values, let path = sqlite3_value_text(values[0]), let folder = sqlite3_value_text(values[1]) else {
+                        sqlite3_result_int(context, 0)
+                        return
+                    }
+                    let matches = ParsedSearchQuery.pathContainsFolder(String(cString: path), String(cString: folder),
+                                                                       partial: sqlite3_value_int(values[2]) != 0)
+                    sqlite3_result_int(context, matches ? 1 : 0)
+                }, nil, nil, nil)
+            guard folderMatch == SQLITE_OK else {
+                throw IndexDatabaseError.sqlite(code: folderMatch, message: "无法注册目录筛选")
             }
             guard sqlite3_busy_timeout(database, 2000) == SQLITE_OK else {
                 throw IndexDatabaseError.sqlite(code: sqlite3_extended_errcode(database), message: "无法设置读取等待时间")

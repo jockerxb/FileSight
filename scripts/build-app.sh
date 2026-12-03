@@ -29,6 +29,27 @@ case "${1:---preview}" in
     *) print -u2 '用法：build-app.sh [--preview|--sign-for-distribution]'; exit 1 ;;
 esac
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+icon_developer_dir=${DEVELOPER_DIR:-$(xcode-select -p)}
+if [[ -z "${DEVELOPER_DIR:-}" && ! -x "$icon_developer_dir/usr/bin/actool" &&
+      -x /Applications/Xcode.app/Contents/Developer/usr/bin/actool ]]; then
+    icon_developer_dir=/Applications/Xcode.app/Contents/Developer
+fi
+icon_name_key=''
+if [[ -x "$icon_developer_dir/usr/bin/actool" ]]; then
+    icon_sdk=$(DEVELOPER_DIR="$icon_developer_dir" xcrun --sdk macosx --show-sdk-version)
+    if (( ${icon_sdk%%.*} >= 26 )); then
+        mkdir -p "$staging/layered-icon"
+        DEVELOPER_DIR="$icon_developer_dir" xcrun --sdk macosx actool \
+            --compile "$staging/layered-icon" --platform macosx --minimum-deployment-target 13.0 \
+            --app-icon QianLiYan --output-partial-info-plist "$staging/icon.plist" assets/branding/QianLiYan.icon
+        [[ "$(plutil -extract CFBundleIconName raw "$staging/icon.plist")" == QianLiYan ]]
+        cp "$staging/layered-icon/Assets.car" "$app/Contents/Resources/Assets.car"
+        icon_name_key='<key>CFBundleIconName</key><string>QianLiYan</string>'
+    fi
+fi
+if [[ -z "$icon_name_key" ]]; then
+    print -u2 '未找到支持分层图标的 Xcode，当前构建使用兼容图标。'
+fi
 iconset="$staging/QianLiYan.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
@@ -58,10 +79,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>QianLiYan</string>
 <key>CFBundleIdentifier</key><string>local.qianliyan.search</string>
+<key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+<key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string></array>
 <key>CFBundleName</key><string>千里眼</string>
 <key>CFBundleDisplayName</key><string>千里眼</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>QianLiYan.icns</string>
+$icon_name_key
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$build_number</string>
 <key>LSUIElement</key><true/>
