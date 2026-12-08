@@ -10,9 +10,7 @@
 
 FileSight is a native macOS local search app. Press a shortcut to launch an installed app or find a file in Downloads or a folder you choose. Open, preview, or reveal files in Finder. No accounts, uploads, or online search; no document editing or deletion actions.
 
-[Download v2.3 preview](https://github.com/jockerxb/FileSight/releases/tag/v2.3) · [Detailed guide (中文)](docs/USER_GUIDE.zh-CN.md) · [Source code](https://github.com/jockerxb/FileSight)
-
-The download is the published v2.3 preview. The features and setup below describe the current 2.3.2 source.
+[Download v2.3.2 preview](https://github.com/jockerxb/FileSight/releases/download/v2.3.2/FileSight.zip) · [Detailed guide (中文)](docs/USER_GUIDE.zh-CN.md) · [Source code](https://github.com/jockerxb/FileSight)
 
 ## When to use FileSight
 
@@ -39,9 +37,9 @@ File search defaults to Downloads. Authorize a folder once; its read-only securi
 
 [Privacy design and verification (中文)](PRIVACY.md) · [Report a security issue privately](SECURITY.md)
 
-## Get started with the current source
+## Install and get started
 
-1. Follow the build instructions below to create `dist/FileSight.zip`. Unzip it and move **千里眼.app** into **Applications**.
+1. Download `FileSight.zip` from the release. Unzip it and move **千里眼.app** into **Applications**.
 2. Open the app. Follow the setup prompts to authorize a folder and set the search shortcut. You can also add a folder later from the search scope menu.
 3. Type an app or filename. Press `Return` to launch the app or perform your chosen file action. Press `Esc` to dismiss search.
 

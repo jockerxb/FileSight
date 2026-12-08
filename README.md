@@ -10,9 +10,7 @@
 
 千里眼是一款原生 macOS 本地搜索工具。按下快捷键，可以启动本机 App，也可以从下载目录或你选择的文件夹中找到文件，按需直接打开、快速查看或在访达中定位。没有账号、上传或联网搜索，也不提供修改和删除文档的操作。
 
-[下载 v2.3 预览版](https://github.com/jockerxb/FileSight/releases/tag/v2.3) · [使用指南](docs/USER_GUIDE.zh-CN.md) · [源代码](https://github.com/jockerxb/FileSight)
-
-下载链接指向已发布的 v2.3 预览版。以下功能与首次使用流程以当前源码 2.3.2 为准。
+[下载 v2.3.2 预览版](https://github.com/jockerxb/FileSight/releases/download/v2.3.2/FileSight.zip) · [使用指南](docs/USER_GUIDE.zh-CN.md) · [源代码](https://github.com/jockerxb/FileSight)
 
 ## 应用场景
 
@@ -39,9 +37,9 @@
 
 [查看隐私设计与验证说明](PRIVACY.md) · [私下报告安全问题](SECURITY.md)
 
-## 从当前源码开始使用
+## 安装与开始使用
 
-1. 按下方的构建说明生成 `dist/FileSight.zip`，解压后将「千里眼.app」放入「应用程序」。
+1. 下载 Release 中的 `FileSight.zip` 并解压，将「千里眼.app」放入「应用程序」。
 2. 打开 App，按首次引导授权搜索目录、设置呼出快捷键。也可稍后在目录菜单添加授权。
 3. 输入 App 或文件名。按 `↩` 启动 App 或执行已设置的文件操作，按 `Esc` 收起搜索。
 
