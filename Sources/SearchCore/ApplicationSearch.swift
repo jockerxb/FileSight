@@ -17,6 +17,10 @@ public struct ApplicationSearchEntry: Equatable {
 /// Pure, UI-independent app ranking so the launcher contract can be verified
 /// without starting AppKit or relying on a developer machine's installed apps.
 public enum ApplicationSearch {
+    public static func spellingFallback(_ entries: [ApplicationSearchEntry], queries: [String]) -> [ApplicationSearchEntry] {
+        search(entries, queries: queries.flatMap(SpellingFallback.adjacentSwaps(for:)))
+    }
+
     public static func search(_ entries: [ApplicationSearchEntry], queries: [String], limit: Int = 5) -> [ApplicationSearchEntry] {
         let needles = queries.map { FileEntry.normalize($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
             .filter { !$0.isEmpty }

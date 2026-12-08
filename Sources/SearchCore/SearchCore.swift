@@ -8,6 +8,7 @@ public struct FileEntry: Equatable, Codable {
     public let modified: Date
     public let created: Date
     public let kind: String
+    public let sizeBytes: Int64?
     public let searchableName: String
     public let searchablePhonetic: String
     public let searchableText: String
@@ -18,29 +19,32 @@ public struct FileEntry: Equatable, Codable {
         modified = values.contentModificationDate ?? .distantPast
         created = values.creationDate ?? .distantPast
         kind = values.isDirectory == true ? "文件夹" : (url.pathExtension.isEmpty ? "无扩展名" : url.pathExtension.lowercased())
+        sizeBytes = values.isDirectory == true ? nil : values.fileSize.map(Int64.init)
         searchableName = Self.normalize(name)
         searchablePhonetic = Self.phoneticText(name)
         searchableText = [searchableName, searchablePhonetic].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    public init(path: String, modified: Date, created: Date, kind: String) {
+    public init(path: String, modified: Date, created: Date, kind: String, sizeBytes: Int64? = nil) {
         self.path = path
         self.name = URL(fileURLWithPath: path).lastPathComponent
         self.modified = modified
         self.created = created
         self.kind = kind.lowercased()
+        self.sizeBytes = sizeBytes
         self.searchableName = Self.normalize(name)
         self.searchablePhonetic = Self.phoneticText(name)
         self.searchableText = [searchableName, searchablePhonetic].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    init(path: String, modified: Date, created: Date, kind: String, searchableName: String,
+    init(path: String, modified: Date, created: Date, kind: String, sizeBytes: Int64?, searchableName: String,
          searchablePhonetic: String, searchableText: String) {
         self.path = path
         self.name = URL(fileURLWithPath: path).lastPathComponent
         self.modified = modified
         self.created = created
         self.kind = kind
+        self.sizeBytes = sizeBytes
         self.searchableName = searchableName
         self.searchablePhonetic = searchablePhonetic
         self.searchableText = searchableText
@@ -96,7 +100,7 @@ public struct FileEntry: Equatable, Codable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case path, name, modified, created, kind, searchableName, searchablePhonetic, searchableText }
+    private enum CodingKeys: String, CodingKey { case path, name, modified, created, kind, sizeBytes, searchableName, searchablePhonetic, searchableText }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -105,6 +109,7 @@ public struct FileEntry: Equatable, Codable {
         modified = try values.decode(Date.self, forKey: .modified)
         created = try values.decode(Date.self, forKey: .created)
         kind = try values.decode(String.self, forKey: .kind)
+        sizeBytes = try values.decodeIfPresent(Int64.self, forKey: .sizeBytes)
         searchableName = try values.decodeIfPresent(String.self, forKey: .searchableName) ?? Self.normalize(name)
         searchablePhonetic = try values.decodeIfPresent(String.self, forKey: .searchablePhonetic) ?? Self.phoneticText(name)
         searchableText = try values.decodeIfPresent(String.self, forKey: .searchableText) ??
@@ -118,6 +123,7 @@ public struct FileEntry: Equatable, Codable {
         try values.encode(modified, forKey: .modified)
         try values.encode(created, forKey: .created)
         try values.encode(kind, forKey: .kind)
+        try values.encodeIfPresent(sizeBytes, forKey: .sizeBytes)
         try values.encode(searchableName, forKey: .searchableName)
         try values.encode(searchablePhonetic, forKey: .searchablePhonetic)
         try values.encode(searchableText, forKey: .searchableText)
@@ -161,8 +167,11 @@ public struct IndexView {
     public let count: Int
     public let scanning: Bool
     public let rebuilding: Bool
+    public let databaseReady: Bool
     public let errorCount: Int
     public let errors: [String]
+
+
 }
 
 final class ScanToken {
@@ -170,6 +179,10 @@ final class ScanToken {
     private var stopped = false
     func cancel() { lock.lock(); stopped = true; lock.unlock() }
     var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+    func withActive(_ work: () throws -> Void) rethrows {
+        lock.lock(); defer { lock.unlock() }
+        if !stopped { try work() }
+    }
 }
 
 public final class FileIndex {
@@ -199,8 +212,10 @@ public final class FileIndex {
     private let timeout: TimeInterval
     private let database: IndexDatabase?
     private var pendingEventID: UInt64 = 0
+    private var initialJobs: [String: (remaining: Int, completed: Int)] = [:]
     private var databaseBuildInProgress = false
     private var databaseWriteFailed = false
+    private var databasePreparationError: String?
 
     public init(workerURL: URL? = nil, timeout: TimeInterval = 15, database: IndexDatabase? = nil) {
         self.workerURL = workerURL ?? URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("ScanWorker")
@@ -215,19 +230,16 @@ public final class FileIndex {
     }
 
     public func view() -> IndexView {
+        let databaseCount = database?.fileCount
         lock.lock(); defer { lock.unlock() }
         if pagesDirty {
             cachedPages = records.values.flatMap(\.pages)
             pagesDirty = false
         }
         var errors = watchFailed ? ["无法监听目录变化；可手动刷新索引。"] : []
-        var combinedDurableErrors = durableErrors
+        if let databasePreparationError { errors.append(databasePreparationError) }
         if database != nil {
-            for (path, record) in records where !record.errors.isEmpty { combinedDurableErrors[path] = record.errors }
-        }
-        let durableCount = combinedDurableErrors.values.reduce(0) { $0 + $1.count }
-        if database != nil {
-            for messages in combinedDurableErrors.values where !messages.isEmpty {
+            for messages in durableErrors.values {
                 errors.append(contentsOf: messages.prefix(200 - errors.count))
                 if errors.count == 200 { break }
             }
@@ -237,10 +249,29 @@ public final class FileIndex {
                 if errors.count == 200 { break }
             }
         }
-        let visibleCount = database?.fileCount ?? count
+        let directoryErrorCount = database == nil ? errorCount : durableErrors.values.reduce(0) { $0 + $1.count }
+        let visibleCount = databasePreparationError == nil ? (databaseCount ?? count) : 0
         return IndexView(pages: cachedPages, revision: revision, count: visibleCount, scanning: scanning,
-                         rebuilding: databaseBuildInProgress,
-                         errorCount: (database == nil ? errorCount : durableCount) + (watchFailed ? 1 : 0), errors: errors)
+                         rebuilding: databaseBuildInProgress, databaseReady: databasePreparationError == nil,
+                         errorCount: directoryErrorCount + (watchFailed ? 1 : 0) + (databasePreparationError == nil ? 0 : 1), errors: errors)
+    }
+
+    /// Number of completed directory listings while the selected root is being built.
+    /// Discovery is incremental, so the final number of directories is unknown.
+    public func completedFoldersWhileIndexing(in scope: String?) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        var completed: Int?
+        for (path, progress) in initialJobs where progress.remaining > 0 {
+            if let scope, scope != path, !scope.hasPrefix(path + "/"), !path.hasPrefix(scope + "/") { continue }
+            completed = (completed ?? 0) + progress.completed
+        }
+        return completed
+    }
+
+    public func initialBuildStatus() -> (completedFolders: Int, building: Bool, hasIssues: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        return (initialJobs.values.reduce(0) { $0 + $1.completed }, databaseBuildInProgress,
+                databasePreparationError != nil || databaseWriteFailed || !durableErrors.isEmpty || errorCount > 0)
     }
 
     // Entry point for unsandboxed scanner verification. The App uses the
@@ -260,6 +291,8 @@ public final class FileIndex {
         watcher = nil
         roots = []; records = [:]; cachedPages = []; pagesDirty = false
         count = 0; errorCount = 0; durableErrors = [:]; dirty = []; needsRebuild = false
+        initialJobs = [:]
+        databasePreparationError = nil
         scanning = false; watchFailed = false; databaseBuildInProgress = false; databaseWriteFailed = false; revision += 1
         lock.unlock()
         withExtendedLifetime(previousWatcher) {}
@@ -270,30 +303,34 @@ public final class FileIndex {
         for root in authorizedRoots.sorted(by: { $0.path.count < $1.path.count }) {
             if !selected.contains(where: { $0.contains(root.path) }) { selected.append(root) }
         }
-        let cacheReady: Bool
-        do { cacheReady = try database?.prepare(roots: selected, forceRebuild: forceRebuild) ?? false }
-        catch { cacheReady = false }
-        let restoredErrors: [String: [String]]
-        if cacheReady, let database { restoredErrors = (try? database.scanErrors()) ?? [:] }
-        else { restoredErrors = [:] }
-        let checkpoint = cacheReady ? (database?.checkpoint ?? 0) : 0
-        let currentEventID = FolderEvents.currentEventID
         lock.lock()
         token.cancel()
         let current = ScanToken()
         token = current
+        let initialPaths: Set<String>
+        databasePreparationError = nil
+        do { initialPaths = try database?.prepareForScan(roots: selected, forceRebuild: forceRebuild) ?? Set(selected.map(\.path)) }
+        catch {
+            databasePreparationError = "本地索引错误：" + error.localizedDescription
+            initialPaths = []
+        }
+        let ready = databasePreparationError == nil
+        let restoredErrors = ready ? (try? database?.scanErrors()) ?? [:] : [:]
+        let checkpoint = ready ? database?.checkpoint ?? 0 : 0
+        let currentEventID = FolderEvents.currentEventID
         let previousWatcher = watcher
         watcher = nil
         roots = selected
         records = [:]; cachedPages = []; pagesDirty = false; count = 0; errorCount = 0; durableErrors = restoredErrors
         dirty = []; needsRebuild = false; watchFailed = false
-        pendingEventID = cacheReady ? checkpoint : currentEventID
-        databaseBuildInProgress = !selected.isEmpty && !cacheReady
+        pendingEventID = checkpoint > 0 ? checkpoint : currentEventID
+        initialJobs = Dictionary(uniqueKeysWithValues: initialPaths.map { ($0, (remaining: 1, completed: 0)) })
+        databaseBuildInProgress = !initialPaths.isEmpty
         databaseWriteFailed = false
         scanning = databaseBuildInProgress; revision += 1
         lock.unlock()
         withExtendedLifetime(previousWatcher) {}
-        guard !selected.isEmpty else { return }
+        guard ready, !selected.isEmpty else { return }
 
         // Start monitoring before scanning so changes during the initial pass
         // are queued and applied after it finishes.
@@ -301,7 +338,7 @@ public final class FileIndex {
             let events = FolderEvents { [weak self, current] paths, uncertain, eventID in
                 self?.invalidate(paths: paths, uncertain: uncertain, eventID: eventID, token: current)
             }
-            let since = cacheReady && checkpoint > 0 ? checkpoint : UInt64(kFSEventStreamEventIdSinceNow)
+            let since = checkpoint > 0 ? checkpoint : UInt64(kFSEventStreamEventIdSinceNow)
             let started = events.start(paths: selected.map(\.path), since: since)
             lock.lock()
             if !current.cancelled {
@@ -309,8 +346,10 @@ public final class FileIndex {
             }
             lock.unlock()
         }
-        if !cacheReady {
-            schedule(selected.map { DirectoryJob(path: $0.path, root: $0, recursive: true) }, token: current, parallelism: 4)
+        if !initialPaths.isEmpty {
+            let jobs = selected.filter { initialPaths.contains($0.path) }
+                .map { DirectoryJob(path: $0.path, root: $0, recursive: true) }
+            schedule(jobs, token: current, parallelism: 4, initialBuild: true)
         }
     }
 
@@ -347,7 +386,7 @@ public final class FileIndex {
         return jobs
     }
 
-    private func schedule(_ initial: [DirectoryJob], token current: ScanToken, parallelism: Int) {
+    private func schedule(_ initial: [DirectoryJob], token current: ScanToken, parallelism: Int, initialBuild: Bool = false) {
         let jobs = DirectoryJobs(initial)
         let group = DispatchGroup()
         for _ in 0..<parallelism {
@@ -378,8 +417,10 @@ public final class FileIndex {
                     var databaseFailed = false
                     if let database {
                         do {
-                            if failed { try database.replaceScanErrors(path: job.path, errors: errors) }
-                            else { databaseChildren = try database.replaceDirectory(path: job.path, entries: entries, children: identities, errors: errors) }
+                            try current.withActive {
+                                if failed { try database.replaceScanErrors(path: job.path, errors: errors) }
+                                else { databaseChildren = try database.replaceDirectory(path: job.path, entries: entries, children: identities, errors: errors) }
+                            }
                         } catch {
                             errors.append("\(job.path)：\(error.localizedDescription)"); failed = true; databaseFailed = true
                         }
@@ -387,6 +428,13 @@ public final class FileIndex {
                     let next = commit(job: job, entries: entries, children: children, identities: identities,
                                       errors: errors, failed: failed, databaseFailed: databaseFailed,
                                       databaseChildren: databaseChildren, token: current)
+                    if initialBuild {
+                        lock.lock()
+                        if !current.cancelled, let progress = initialJobs[job.root.path] {
+                            initialJobs[job.root.path] = (progress.remaining - 1 + next.count, progress.completed + 1)
+                        }
+                        lock.unlock()
+                    }
                     jobs.complete(children: next)
                 }
             }
@@ -397,17 +445,26 @@ public final class FileIndex {
             else { refreshedErrors = nil }
             lock.lock()
             guard !current.cancelled else { lock.unlock(); return }
-            if let refreshedErrors { durableErrors = refreshedErrors }
+            if let refreshedErrors, !databaseWriteFailed { durableErrors = refreshedErrors }
             scanning = false; revision += 1
             let pending = takePending()
             let checkpoint = pendingEventID
             let wasBuilding = databaseBuildInProgress
             let databaseValid = !databaseWriteFailed
-            if pending.isEmpty { databaseBuildInProgress = false }
+            if pending.isEmpty {
+                databaseBuildInProgress = false
+                if let database {
+                    do {
+                        if databaseValid { try database.finishUpdate(checkpoint: checkpoint, complete: wasBuilding) }
+                        else { try database.invalidateCache() }
+                    } catch {
+                        durableErrors[""] = ["本地索引错误：" + error.localizedDescription]
+                        try? database.invalidateCache()
+                    }
+                }
+            }
             lock.unlock()
             if !pending.isEmpty { schedule(pending, token: current, parallelism: 1) }
-            else if databaseValid { try? database?.finishUpdate(checkpoint: checkpoint, complete: wasBuilding) }
-            else { try? database?.invalidateCache() }
         }
     }
 
@@ -419,8 +476,14 @@ public final class FileIndex {
         } : []
         lock.lock(); defer { lock.unlock() }
         guard !current.cancelled else { return [] }
-        if databaseFailed { databaseWriteFailed = true }
-        if database != nil, !databaseFailed { durableErrors[job.path] = errors }
+        if database != nil {
+            if databaseFailed { databaseWriteFailed = true }
+            durableErrors[job.path] = errors.isEmpty ? nil : errors
+            revision += 1
+            guard !failed, let databaseChildren else { return [] }
+            let next = job.recursive ? children : databaseChildren
+            return next.sorted().map { DirectoryJob(path: $0, root: job.root, recursive: true) }
+        }
         let old = records[job.path]
         func remove(_ path: String) {
             if let previous = records.removeValue(forKey: path) {
@@ -437,9 +500,6 @@ public final class FileIndex {
                                    children: failed ? [:] : identities, childPaths: failed ? [] : children, errors: errors)
         count += failed ? 0 : entries.count; errorCount += errors.count; revision += 1; pagesDirty = true
         if failed { return [] }
-        if let databaseChildren {
-            return databaseChildren.sorted().map { DirectoryJob(path: $0, root: job.root, recursive: true) }
-        }
         return children.sorted().filter { job.recursive || old?.childPaths.contains($0) != true || old?.children[$0] != identities[$0] }
             .map { DirectoryJob(path: $0, root: job.root, recursive: true) }
     }

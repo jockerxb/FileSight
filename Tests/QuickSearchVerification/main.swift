@@ -73,6 +73,8 @@ let appFixtures = [
 try require(ApplicationSearch.search(appFixtures, queries: recentKeynote.applicationQueries).first?.name == "Keynote",
             "类型+日期筛选时 Keynote 没有优先出现")
 let literalDateApp = ParsedSearchQuery.parse("本月", now: now, calendar: utc)
+try require(ApplicationSearch.spellingFallback(appFixtures, queries: ["keyonte"]).first?.name == "Keynote",
+            "App 拼写容错未找到相邻字母互换的名称")
 try require(ApplicationSearch.search(appFixtures, queries: literalDateApp.applicationQueries).first?.name == "本月",
             "名称像日期的 App 被文件筛选语义隐藏")
 let createdThisMonth = ParsedSearchQuery.parse("创建于本月 发票", now: now, calendar: utc)

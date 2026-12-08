@@ -7,40 +7,72 @@ struct LauncherShortcut: Codable {
     let keyLabel: String
 
     static let defaultShortcut = Self(keyCode: UInt16(kVK_UpArrow), modifiers: UInt32(cmdKey), keyLabel: "↑")
+    static let defaultPreview = Self(keyCode: UInt16(kVK_Space), modifiers: 0, keyLabel: "Space")
     private static let requiredModifiers = UInt32(controlKey | optionKey | cmdKey)
     private static let supportedModifiers = UInt32(controlKey | optionKey | shiftKey | cmdKey)
     static let preferenceKey = "launcherShortcutBinding"
+    static let previewPreferenceKey = "previewShortcutBinding"
+    private static let modifierPairs: [(NSEvent.ModifierFlags, Int)] = [
+        (.control, controlKey), (.option, optionKey), (.shift, shiftKey), (.command, cmdKey)
+    ]
+    private static let specialKeys = [
+        kVK_UpArrow: "↑", kVK_DownArrow: "↓", kVK_LeftArrow: "←", kVK_RightArrow: "→",
+        kVK_Space: "Space", kVK_Return: "↩", kVK_ANSI_KeypadEnter: "⌤", kVK_Tab: "⇥",
+        kVK_Delete: "⌫", kVK_ForwardDelete: "⌦", kVK_Home: "↖", kVK_End: "↘",
+        kVK_PageUp: "⇞", kVK_PageDown: "⇟", kVK_Escape: "Esc"
+    ]
+    private static let functionKeys = [
+        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+        kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20
+    ]
+
+    static var preferredLauncher: Self {
+        let saved = UserDefaults.standard.data(forKey: preferenceKey)
+            .flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+        return saved.flatMap { $0.isValid ? $0 : nil } ?? .defaultShortcut
+    }
 
     var isValid: Bool {
         modifiers & Self.requiredModifiers != 0 && modifiers & ~Self.supportedModifiers == 0 &&
             keyCode < 128 && !keyLabel.isEmpty && keyLabel.count <= 8
     }
 
-    var label: String {
+    var keycaps: [String] {
         let flags = [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")]
-        return flags.filter { modifiers & UInt32($0.0) != 0 }.map(\.1).joined() + keyLabel
+        let key = keyCode == UInt16(kVK_Space) ? L10n.text("空格") : keyLabel
+        return flags.filter { modifiers & UInt32($0.0) != 0 }.map(\.1) + [key]
     }
+
+    var label: String { keycaps.joined() }
 
     func matches(_ other: Self) -> Bool { keyCode == other.keyCode && modifiers == other.modifiers }
 
-    static func recorded(from event: NSEvent) -> Self? {
-        let flags = event.modifierFlags
-        let pairs: [(NSEvent.ModifierFlags, Int)] = [(.control, controlKey), (.option, optionKey), (.shift, shiftKey), (.command, cmdKey)]
-        let modifiers = pairs.reduce(UInt32(0)) { $0 | (flags.contains($1.0) ? UInt32($1.1) : 0) }
-        let special: [Int: String] = [
-            kVK_UpArrow: "↑", kVK_DownArrow: "↓", kVK_LeftArrow: "←", kVK_RightArrow: "→",
-            kVK_Space: "空格", kVK_Return: "↩", kVK_ANSI_KeypadEnter: "⌤", kVK_Tab: "⇥",
-            kVK_Delete: "⌫", kVK_ForwardDelete: "⌦", kVK_Home: "↖", kVK_End: "↘",
-            kVK_PageUp: "⇞", kVK_PageDown: "⇟", kVK_Escape: "Esc"
-        ]
-        let functionKeys = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
-                            kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
+    func matches(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && keyCode == event.keyCode && modifiers == Self.modifiers(in: event)
+    }
+
+    var isValidForPreview: Bool {
+        if matches(Self.defaultPreview) { return true }
+        guard isValid, ![kVK_Return, kVK_ANSI_KeypadEnter, kVK_Tab, kVK_Escape].contains(Int(keyCode)) else { return false }
+        // Keep the app menu and standard editing accelerators available.
+        if modifiers == UInt32(cmdKey) {
+            return ![kVK_ANSI_A, kVK_ANSI_C, kVK_ANSI_F, kVK_ANSI_R, kVK_ANSI_V, kVK_ANSI_X, kVK_Space].contains(Int(keyCode))
+        }
+        return modifiers != UInt32(cmdKey | shiftKey) || keyCode != UInt16(kVK_ANSI_C)
+    }
+
+    private static func modifiers(in event: NSEvent) -> UInt32 {
+        modifierPairs.reduce(UInt32(0)) { $0 | (event.modifierFlags.contains($1.0) ? UInt32($1.1) : 0) }
+    }
+
+    static func recorded(from event: NSEvent, forPreview: Bool = false) -> Self? {
+        let modifiers = modifiers(in: event)
         let code = Int(event.keyCode)
-        let text = special[code] ?? functionKeys.firstIndex(of: code).map { "F\($0 + 1)" } ??
+        let text = specialKeys[code] ?? functionKeys.firstIndex(of: code).map { "F\($0 + 1)" } ??
             event.charactersIgnoringModifiers?.uppercased()
         guard let text, text.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && !(0xE000...0xF8FF).contains($0.value) }) else { return nil }
         let shortcut = Self(keyCode: event.keyCode, modifiers: modifiers, keyLabel: text)
-        return shortcut.isValid ? shortcut : nil
+        return (forPreview ? shortcut.isValidForPreview : shortcut.isValid) ? shortcut : nil
     }
 }
 

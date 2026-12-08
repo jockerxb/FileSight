@@ -12,6 +12,6 @@ let package = Package(
         .executableTarget(name: "QianLiYan", dependencies: ["SearchCore"]),
         .executableTarget(name: "SearchVerification", dependencies: ["SearchCore"], path: "Tests/SearchVerification"),
         .executableTarget(name: "QuickSearchVerification", dependencies: ["SearchCore"], path: "Tests/QuickSearchVerification"),
-        .executableTarget(name: "DatabaseVerification", dependencies: ["SearchCore"], path: "Tests/DatabaseVerification")
+        .executableTarget(name: "DatabaseVerification", dependencies: ["SearchCore", "CSQLite"], path: "Tests/DatabaseVerification")
     ]
 )

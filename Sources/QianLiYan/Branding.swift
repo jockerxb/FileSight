@@ -20,7 +20,7 @@ enum Branding {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "千里眼"
+        image.accessibilityDescription = L10n.text("千里眼")
         return image
     }
 }

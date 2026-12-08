@@ -18,6 +18,14 @@ allowed = {
     'Contents/Info.plist', 'Contents/MacOS/QianLiYan', 'Contents/MacOS/ScanWorker',
     'Contents/Resources/QianLiYan.icns', 'Contents/_CodeSignature/CodeResources',
 }
+with (app/'Contents/Info.plist').open('rb') as plist:
+    info = plistlib.load(plist)
+if info.get('CFBundleIconFile') != 'QianLiYan.icns':
+    raise SystemExit('应用包缺少兼容图标声明。')
+if 'CFBundleIconName' in info:
+    if info['CFBundleIconName'] != 'QianLiYan':
+        raise SystemExit('应用包的分层图标名称不正确。')
+    allowed.add('Contents/Resources/Assets.car')
 contents = list(app.rglob('*'))
 actual_files = {p.relative_to(app).as_posix() for p in contents if p.is_file()}
 allowed_directories = {str(parent) for item in allowed for parent in Path(item).parents if str(parent) != '.'}

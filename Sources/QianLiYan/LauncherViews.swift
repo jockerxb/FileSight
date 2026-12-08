@@ -5,7 +5,7 @@ enum LauncherTheme: Int, CaseIterable {
     case dark, light
     static let preferenceKey = "panelAppearance"
 
-    var title: String { self == .dark ? "暗夜模式" : "普通模式" }
+    var title: String { self == .dark ? L10n.text("深色模式") : L10n.text("浅色模式") }
     var appearance: NSAppearance? { NSAppearance(named: self == .dark ? .darkAqua : .aqua) }
     var background: NSColor {
         self == .dark ? NSColor(calibratedRed: 0.095, green: 0.105, blue: 0.135, alpha: 1)
@@ -34,13 +34,18 @@ final class LauncherDropdown: NSButton {
         target = self; action = #selector(showChoices)
         setAccessibilityRole(.popUpButton)
         setAccessibilityLabel(label)
+        replaceItems(titles)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func replaceItems(_ titles: [String], selected: Int = 0) {
+        choices.removeAllItems()
         for (index, title) in titles.enumerated() {
             let item = choices.addItem(withTitle: title, action: #selector(choose(_:)), keyEquivalent: "")
             item.target = self; item.tag = index
         }
-        selectItem(at: 0)
+        selectItem(at: selected)
     }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func selectItem(at index: Int) {
         guard let item = choices.item(at: index) else { return }
@@ -78,6 +83,167 @@ final class LauncherDropdown: NSButton {
     }
 }
 
+final class ResultModeControl: NSStackView {
+    private var buttons: [NSButton] = []
+    private(set) var selectedSegment = 0
+    private var theme: LauncherTheme = .dark
+    var onSelection: (() -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .centerY
+        spacing = 0
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 1
+        layer?.masksToBounds = true
+        setAccessibilityRole(.radioGroup)
+        setAccessibilityLabel(L10n.text("结果显示方式"))
+        for (index, item) in [("list.bullet", "文件列表"), ("square.grid.2x2", "预览")].enumerated() {
+            let label = L10n.text(item.1)
+            let image = NSImage(systemSymbolName: item.0, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+            let button = NSButton(image: image ?? NSImage(), target: self, action: #selector(selectMode(_:)))
+            button.isBordered = false
+            button.tag = index
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+            button.setAccessibilityRole(.radioButton)
+            button.wantsLayer = true
+            button.widthAnchor.constraint(equalToConstant: 32).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 20).isActive = true
+            addArrangedSubview(button)
+            buttons.append(button)
+        }
+        updateTheme(theme)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func updateTheme(_ theme: LauncherTheme) {
+        self.theme = theme
+        let ink: NSColor = theme == .dark ? .white : .black
+        layer?.backgroundColor = ink.withAlphaComponent(0.05).cgColor
+        layer?.borderColor = theme.border.cgColor
+        for button in buttons {
+            let selected = button.tag == selectedSegment
+            button.layer?.backgroundColor = ink.withAlphaComponent(selected ? 0.21 : 0).cgColor
+            button.contentTintColor = selected ? .labelColor : .secondaryLabelColor
+            button.setAccessibilityValue(selected ? 1 : 0)
+        }
+    }
+
+    @objc private func selectMode(_ button: NSButton) {
+        guard selectedSegment != button.tag else { return }
+        selectedSegment = button.tag
+        updateTheme(theme)
+        onSelection?()
+    }
+}
+
+final class FileTypePicker: NSStackView {
+    private final class Segment: NSButton {
+        private final class Underline: NSView {
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        }
+
+        private let underline = Underline()
+
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: super.intrinsicContentSize.width + 8, height: 28)
+        }
+
+        func update(selected: Bool, tint: NSColor) {
+            if underline.superview == nil {
+                underline.wantsLayer = true
+                underline.layer?.cornerRadius = 1
+                addSubview(underline)
+                underline.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    underline.centerXAnchor.constraint(equalTo: centerXAnchor),
+                    underline.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+                    underline.widthAnchor.constraint(equalToConstant: 16),
+                    underline.heightAnchor.constraint(equalToConstant: 2)
+                ])
+            }
+            underline.layer?.backgroundColor = tint.cgColor
+            underline.isHidden = !selected
+            contentTintColor = selected ? tint : .secondaryLabelColor
+        }
+    }
+
+    private var segments: [Segment] = []
+    private var selection: Set<FileTypeScope> = [.all]
+    private var theme: LauncherTheme = .light
+    var onSelection: ((FileTypeScope) -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .centerY
+        spacing = 2
+        edgeInsets = NSEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(L10n.text("按文件类型筛选"))
+        toolTip = L10n.text("仅统计文件和文件夹，不含应用及拼写近似结果")
+        heightAnchor.constraint(equalToConstant: 32).isActive = true
+        for type in FileTypeScope.allCases {
+            let button = Segment(title: L10n.text(type.title), target: self, action: #selector(choose(_:)))
+            button.tag = type.rawValue
+            button.isBordered = false
+            button.font = .monospacedDigitSystemFont(ofSize: L10n.language == .english ? 12 : 13, weight: .regular)
+            button.setAccessibilityRole(.radioButton)
+            button.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            addArrangedSubview(button)
+            segments.append(button)
+        }
+        updateTheme(.light)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func select(_ type: FileTypeScope) {
+        select([type])
+    }
+
+    func select(_ types: Set<FileTypeScope>) {
+        selection = types.isEmpty ? [.all] : types
+        updateSelection()
+    }
+
+    func setLabel(_ title: String, for type: FileTypeScope) {
+        let segment = segments[type.rawValue]
+        guard segment.title != title else { return }
+        segment.title = title
+        segment.setAccessibilityLabel(title)
+    }
+
+    func showOther(_ visible: Bool) { segments[FileTypeScope.other.rawValue].isHidden = !visible }
+
+    func updateTheme(_ theme: LauncherTheme) {
+        self.theme = theme
+        updateSelection()
+    }
+
+    private func updateSelection() {
+        for button in segments {
+            let type = FileTypeScope(rawValue: button.tag)
+            let selected = type.map(selection.contains) ?? false
+            button.setAccessibilityRole(selection.count > 1 ? .checkBox : .radioButton)
+            button.setAccessibilityValue(NSNumber(value: selected))
+            button.update(selected: selected, tint: theme.brand)
+        }
+    }
+
+    @objc private func choose(_ button: NSButton) {
+        guard let type = FileTypeScope(rawValue: button.tag), selection != [type] else { return }
+        select(type)
+        onSelection?(type)
+    }
+}
+
 final class FilterChip: NSButton {
     var onRemove: (() -> Void)?
 
@@ -103,11 +269,101 @@ final class FilterChip: NSButton {
     @objc private func removeFilter() { onRemove?() }
 }
 
+extension NSEvent {
+    var resultReturnModifiers: NSEvent.ModifierFlags? {
+        guard type == .keyDown, charactersIgnoringModifiers == "\r" || charactersIgnoringModifiers == "\u{3}" else { return nil }
+        let modifiers = modifierFlags.intersection([.command, .control, .option, .shift])
+        return modifiers.isEmpty || modifiers == .shift ? modifiers : nil
+    }
+}
+
 final class SearchPanel: NSPanel {
     var onCancel: (() -> Void)?
+    var onKeyDown: ((NSEvent) -> Bool)?
+    private var resizeTimer: Timer?
+    private var resizeTarget: CGFloat?
+    private var pointerOnScreen: NSPoint?
+    private(set) var pointerMovedSinceTyping = false
+    var previewPointer: NSPoint {
+        convertPoint(fromScreen: pointerOnScreen ?? NSEvent.mouseLocation)
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func cancelOperation(_ sender: Any?) { onCancel?() ?? orderOut(nil) }
+
+    func trackPointer(in view: NSView) {
+        acceptsMouseMovedEvents = true
+        view.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                            owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        pointerOnScreen = convertPoint(toScreen: event.locationInWindow)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        pointerOnScreen = nil
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .rightMouseDragged:
+            pointerOnScreen = convertPoint(toScreen: event.locationInWindow)
+            pointerMovedSinceTyping = true
+        default:
+            break
+        }
+        if event.type == .keyDown, onKeyDown?(event) == true { return }
+        super.sendEvent(event)
+    }
+
+    override func orderOut(_ sender: Any?) {
+        pointerOnScreen = nil
+        resetPreviewPointerIntent()
+        super.orderOut(sender)
+    }
+
+    func resetPreviewPointerIntent() { pointerMovedSinceTyping = false }
+
+    func resizeKeepingTop(to height: CGFloat) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !reduceMotion && resizeTarget == height { return }
+        stopResizing()
+        let startHeight = frame.height
+        guard abs(startHeight - height) > 1 else { return }
+        guard !reduceMotion else {
+            setHeightKeepingTop(height)
+            return
+        }
+
+        resizeTarget = height
+        let duration = 0.19
+        let start = ProcessInfo.processInfo.systemUptime
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            guard self.isVisible else { self.stopResizing(); return }
+            let progress = min(1, (ProcessInfo.processInfo.systemUptime - start) / duration)
+            let remaining = 1 - progress
+            self.setHeightKeepingTop(height + (startHeight - height) * remaining * remaining * remaining)
+            if progress == 1 { self.stopResizing() }
+        }
+        resizeTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func stopResizing() {
+        resizeTimer?.invalidate()
+        resizeTimer = nil
+        resizeTarget = nil
+    }
+
+    private func setHeightKeepingTop(_ height: CGFloat) {
+        var nextFrame = frame
+        nextFrame.origin.y = nextFrame.maxY - height
+        nextFrame.size.height = height
+        setFrame(nextFrame, display: true, animate: false)
+    }
 }
 
 final class ResultRow: NSTableRowView {
@@ -164,9 +420,9 @@ final class ResultCell: NSTableCellView {
         let home = LocalFiles.userHome.path
         let parent = (entry.path as NSString).deletingLastPathComponent
         location.stringValue = parent == home ? "~" : parent.hasPrefix(home + "/") ? "~" + parent.dropFirst(home.count) : parent
-        kind.stringValue = entry.kind == "文件夹" ? "文件夹" : entry.kind.uppercased()
+        kind.stringValue = entry.kind == "文件夹" && L10n.language == .english ? "Folder" : entry.kind.uppercased()
         detail.stringValue = date
-        glyph.image = NSImage(systemSymbolName: entry.kind == "文件夹" ? "folder" : "doc.text", accessibilityDescription: entry.kind)
+        glyph.image = NSImage(systemSymbolName: entry.kind == "文件夹" ? "folder" : "doc.text", accessibilityDescription: kind.stringValue)
         toolTip = entry.path
         filename.setAccessibilityLabel(entry.name)
         location.setAccessibilityLabel(entry.path)
@@ -178,7 +434,7 @@ final class ResultCell: NSTableCellView {
         let parent = (entry.path as NSString).deletingLastPathComponent
         location.stringValue = parent == home ? "~" : parent.hasPrefix(home + "/") ? "~" + parent.dropFirst(home.count) : parent
         kind.stringValue = "APP"
-        detail.stringValue = "应用"
+        detail.stringValue = L10n.text("应用")
         glyph.image = NSWorkspace.shared.icon(forFile: entry.path)
         glyph.imageScaling = .scaleProportionallyUpOrDown
         toolTip = entry.path

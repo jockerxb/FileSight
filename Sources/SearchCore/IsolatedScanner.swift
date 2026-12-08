@@ -102,7 +102,8 @@ public enum DirectoryScanner {
     private static func entry(_ path: String, _ value: stat) -> FileEntry {
         let ext = (path as NSString).pathExtension
         let kind = value.st_mode & S_IFMT == S_IFDIR ? "文件夹" : ext.isEmpty ? "无扩展名" : ext
-        return FileEntry(path: path, modified: timestamp(value.st_mtimespec), created: timestamp(value.st_birthtimespec), kind: kind)
+        return FileEntry(path: path, modified: timestamp(value.st_mtimespec), created: timestamp(value.st_birthtimespec),
+                         kind: kind, sizeBytes: value.st_mode & S_IFMT == S_IFREG ? value.st_size : nil)
     }
 
     /// Follow only root-relative directory components, never a queued path or
