@@ -1,16 +1,23 @@
-**中文** · [English](README_EN.md)
+<p align="center">
+  <img src="docs/images/filesight-hero-zh.png" alt="千里眼 FileSight：文件一搜即见，隐私留在本机" width="100%">
+</p>
 
-[![Verify](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml/badge.svg)](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml)
+<p align="center"><b>简体中文</b> · <a href="README_EN.md">English</a></p>
 
-[![千里眼 FileSight：文件一搜即见，隐私留在本机](docs/images/filesight-hero-zh.png)](https://github.com/jockerxb/FileSight)
+<p align="center">
+  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.3.2/FileSight.zip"><img src="docs/images/filesight-download-zh.png" alt="下载千里眼 macOS 版" width="336"></a>
+</p>
+
+<p align="center">
+  <strong>macOS 13 Ventura 或更新版本 · 仅 Apple 芯片（arm64）</strong><br>
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.3.2">v2.3.2 预览版</a> · <a href="docs/USER_GUIDE.zh-CN.md">使用指南</a>
+</p>
 
 # 千里眼 · FileSight
 
 **文件一搜即见，隐私留在本机。**
 
 千里眼是一款原生 macOS 本地搜索工具。按下快捷键，可以启动本机 App，也可以从下载目录或你选择的文件夹中找到文件，按需直接打开、快速查看或在访达中定位。没有账号、上传或联网搜索，也不提供修改和删除文档的操作。
-
-[下载 v2.3.2 预览版](https://github.com/jockerxb/FileSight/releases/download/v2.3.2/FileSight.zip) · [使用指南](docs/USER_GUIDE.zh-CN.md) · [源代码](https://github.com/jockerxb/FileSight)
 
 ## 应用场景
 
@@ -58,6 +65,8 @@
 
 <details>
 <summary>源码构建与验证</summary>
+
+[![Verify](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml/badge.svg)](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml)
 
 需要 Apple Command Line Tools、Swift 5.10 或更新版本，无第三方运行时依赖。
 
