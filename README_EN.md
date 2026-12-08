@@ -1,16 +1,23 @@
-[中文](README.md) · **English**
+<p align="center">
+  <img src="docs/images/filesight-hero-en.png" alt="FileSight: Find your files. Keep them private." width="100%">
+</p>
 
-[![Verify](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml/badge.svg)](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml)
+<p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
-[![FileSight: Find your files. Keep them private.](docs/images/filesight-hero-en.png)](https://github.com/jockerxb/FileSight)
+<p align="center">
+  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.3.2/FileSight.zip"><img src="docs/images/filesight-download-en.png" alt="Download FileSight for macOS" width="336"></a>
+</p>
+
+<p align="center">
+  <strong>macOS 13 Ventura or later · Apple silicon only (arm64)</strong><br>
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.3.2">v2.3.2 preview</a> · <a href="docs/USER_GUIDE.zh-CN.md">Guide (中文)</a>
+</p>
 
 # FileSight · 千里眼
 
 **Find your files. Keep them private.**
 
 FileSight is a native macOS local search app. Press a shortcut to launch an installed app or find a file in Downloads or a folder you choose. Open, preview, or reveal files in Finder. No accounts, uploads, or online search; no document editing or deletion actions.
-
-[Download v2.3.2 preview](https://github.com/jockerxb/FileSight/releases/download/v2.3.2/FileSight.zip) · [Detailed guide (中文)](docs/USER_GUIDE.zh-CN.md) · [Source code](https://github.com/jockerxb/FileSight)
 
 ## When to use FileSight
 
@@ -58,6 +65,8 @@ Click the menu bar icon → **Settings** to switch between Light and Dark Mode, 
 
 <details>
 <summary>Build from source and verify</summary>
+
+[![Verify](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml/badge.svg)](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml)
 
 Requires Apple Command Line Tools and Swift 5.10 or later, with no third-party runtime dependencies.
 
