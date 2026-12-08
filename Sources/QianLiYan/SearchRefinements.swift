@@ -282,7 +282,8 @@ final class SearchFiltersView: NSView {
                 return
             }
             filters.date = FileDateFilter(basis: basis.indexOfSelectedItem == 1 ? .created : .modified,
-                                          start: first, end: afterLast, phrase: Self.periods[index])
+                                          start: first, end: afterLast, phrase: Self.periods[index],
+                                          recentDays: index == 3 ? nil : index == 1 ? 7 : 30)
         }
         filters.extensions = FileSearchFilters.parseExtensions(extensions.stringValue)
         filters.types = Set(typeButtons.compactMap { $0.1.state == .on ? $0.0 : nil })

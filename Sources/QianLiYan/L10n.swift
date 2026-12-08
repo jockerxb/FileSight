@@ -24,6 +24,7 @@ enum AppLanguage: String, CaseIterable {
 enum L10n {
     static let language = AppLanguage.saved
     static let locale = Locale(identifier: language.rawValue)
+    static var settingsTitle: String { language == .english ? "Settings" : "设置" }
 
     static func text(_ source: String) -> String {
         language == .english ? english[source, default: source] : source
@@ -53,6 +54,22 @@ enum L10n {
         formatter.timeStyle = .none
         return text(filter.basis.title) + ": " +
             formatter.string(from: filter.start, to: filter.end.addingTimeInterval(-1))
+    }
+
+    static func advancedFilterLabels(_ filters: FileSearchFilters) -> [String] {
+        var labels: [String] = []
+        if let date = filters.date { labels.append(dateFilterTitle(date)) }
+        if let minimum = filters.minimumBytes {
+            labels.append("≥ " + (Double(minimum) / 1_000_000).formatted(.number.locale(locale)) + " MB")
+        }
+        if let maximum = filters.maximumBytes {
+            labels.append("≤ " + (Double(maximum) / 1_000_000).formatted(.number.locale(locale)) + " MB")
+        }
+        if !filters.extensions.isEmpty { labels.append(filters.extensions.sorted().joined(separator: ", ")) }
+        if !filters.types.isEmpty {
+            labels.append(FileTypeScope.allCases.filter(filters.types.contains).map { text($0.title) }.joined(separator: ", "))
+        }
+        return labels
     }
 
     static func folderName(_ path: String) -> String {
@@ -89,6 +106,60 @@ enum L10n {
     ]
 
     private static let english: [String: String] = [
+        "回车或双击文件时": "Enter or double-click a file",
+        "已保存的搜索": "Saved searches",
+        "删除已保存的搜索": "Delete saved search",
+        "保存当前搜索…": "Save current search…",
+        "已保存为「%@」": "Already saved as “%@”",
+        "保存搜索": "Save search",
+        "搜索名称": "Search name",
+        "关键词：%@": "Keywords: %@",
+        "搜索范围：%@": "Search in: %@",
+        "排序：%@": "Sort by: %@",
+        "筛选条件：%@": "Filters: %@",
+        "名称匹配度": "Name match",
+        "仅搜索 App": "Apps only",
+        "无": "None",
+        "请输入 1 至 48 个字符的名称。": "Enter a name between 1 and 48 characters.",
+        "已有同名搜索，请换个名称。": "A saved search already uses that name. Choose another.",
+        "已保存「%@」": "Saved “%@”",
+        "请先授权此搜索使用的目录": "Allow access to this search’s folder first",
+        "无法更新已保存的搜索": "Could not update saved searches",
+        "直接打开": "Open",
+        "快速预览快捷键": "Quick Look shortcut",
+        "请试其他组合键": "Try another shortcut",
+        "按下空格键预览文件": "Press Space to preview the file",
+        "按下 %@ 预览文件": "Press %@ to preview the file",
+        "无法打开此本地文件": "Could not open this local file",
+        "最后一步": "Final step",
+        "还剩 1 步": "1 step left",
+        "还剩 %@ 步": "%@ steps left",
+        "第 %@ 步，共 %@ 步": "Step %@ of %@",
+        "选择搜索目录": "Choose search folders",
+        "文件名和基本信息只在本机索引。": "File names and basic details are indexed on this Mac.",
+        "选择搜索目录，当前显示 %@": "Choose search folders, currently showing %@",
+        "授权…": "Allow access…",
+        "已授权": "Authorized",
+        "已授权 %@ 个目录": "%@ authorized folders",
+        "选择其他目录…": "Choose other folders…",
+        "稍后授权": "Allow access later",
+        "继续": "Continue",
+        "返回": "Back",
+        "用快捷键从任何 App 呼出千里眼。": "Use a shortcut to open FileSight from any app.",
+        "未设置快捷键": "No shortcut set",
+        "修改快捷键": "Change shortcut",
+        "按下新的快捷键": "Press a new shortcut",
+        "按 Esc 取消": "Press Esc to cancel",
+        "设置": "Set",
+        "修改": "Change",
+        "建立索引": "Build index",
+        "本地索引": "Local index",
+        "索引可以在后台继续。": "Indexing can continue in the background.",
+        "索引有访问提示": "Indexing found access issues",
+        "可以进入搜索，查看当前可用的结果。": "Start searching to see the results currently available.",
+        "已扫描 %@ 个目录": "Folders scanned: %@",
+        "先开始搜索": "Search while indexing",
+        "开始搜索": "Start searching",
         "其他": "Other",
         "筛选": "Filters",
         "精细筛选": "Advanced filters",
@@ -123,16 +194,14 @@ enum L10n {
         "添加目录…": "Add folder…",
         "管理目录…": "Manage folders…",
         "授权目录…": "Allow folder access…",
-        "添加授权…": "Add folder access…",
-        "取消全部授权…": "Remove all access…",
-        "取消全部授权": "Remove all access",
-        "取消全部目录授权？": "Remove access to all folders?",
-        "取消「%@」的授权": "Remove access to %@",
+        "撤销全部授权": "Revoke all access",
+        "撤销全部目录授权？": "Revoke access to all folders?",
+        "撤销「%@」的授权": "Revoke access to %@",
         "搜索工具": "Search tools",
         "已授权目录": "Authorized folders",
-        "移除授权": "Remove access",
-        "移除授权后，千里眼会停止索引该目录。": "FileSight will stop indexing a folder when you remove access.",
-        "无法移除授权": "Could not remove folder access",
+        "撤销授权": "Revoke access",
+        "撤销授权后，千里眼会停止索引该目录。": "FileSight will stop indexing this folder when you revoke access.",
+        "无法撤销授权": "Could not revoke folder access",
         "↑ 最小在前": "↑ Smallest first",
         "↓ 最大在前": "↓ Largest first",
         "仅统计文件和文件夹，不含应用及拼写近似结果": "Counts include exact file and folder matches. Apps and similar spellings are separate.",
@@ -171,7 +240,6 @@ enum L10n {
         "剪切": "Cut",
         "匹配数量不含拼写近似结果": "Counts exclude similar spellings",
         "千里眼": "FileSight",
-        "千里眼 · 点击打开菜单": "FileSight · Open menu",
         "千里眼 · 快速搜索": "FileSight · Quick Search",
         "千里眼菜单栏": "FileSight menu bar",
         "千里眼设置": "FileSight Settings",
@@ -189,6 +257,10 @@ enum L10n {
         "复制": "Copy",
         "复制完整路径": "Copy full path",
         "外观": "Appearance",
+        "通用": "General",
+        "高级": "Advanced",
+        "设置分类": "Settings sections",
+        "撤销「%@」的授权？": "Revoke access to “%@”?",
         "完成": "Done",
         "完整名称优先，其次开头匹配，再按最近修改排列": "Exact names first, then prefixes, then most recently modified",
         "将停止文件搜索并清除已保存的目录凭证。App 搜索不受影响。": "File search will stop and saved folder permissions will be cleared. App search will still work.",
@@ -204,7 +276,7 @@ enum L10n {
         "开发版": "Development",
         "快速查看": "Quick Look",
         "打开应用": "Open app",
-        "打开登录项…": "Open Login Items…",
+        "打开登录项": "Open Login Items",
         "按下快捷键": "Press shortcut",
         "按扩展名分组，同类型内最近修改的文件在前": "Group by extension, then newest modified first",
         "按文件类型筛选": "Filter by file type",
@@ -212,7 +284,7 @@ enum L10n {
         "授权只读": "Allow read-only access",
         "排序方式": "Sort by",
         "排除目录": "Excluded folders",
-        "排除目录…": "Excluded folders…",
+        "编辑排除目录…": "Edit excluded folders…",
         "搜索": "Search",
         "搜索 App 或文件名": "Search apps or file names",
         "搜索 App 或本地文件…": "Search apps or local files…",
@@ -221,7 +293,7 @@ enum L10n {
         "搜索结果预览": "Search result previews",
         "搜索范围": "Search scope",
         "搜索诊断": "Search diagnostics",
-        "搜索诊断…": "Diagnostics…",
+        "查看诊断": "View diagnostics",
         "文件列表": "File list",
         "文件名": "File name",
         "文件夹": "Folders",
@@ -262,10 +334,8 @@ enum L10n {
         "继续显示": "Show more",
         "继续查找文件…": "Still searching…",
         "编辑": "Edit",
-        "菜单栏": "Menu bar",
         "表格": "Spreadsheets",
         "视频": "Videos",
-        "设置…": "Settings…",
         "设置快捷键": "Set shortcut",
         "访问提示（%@ 处）": "Access issues (%@)",
         "语言": "Language",

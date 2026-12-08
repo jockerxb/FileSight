@@ -268,6 +268,12 @@ public final class FileIndex {
         return completed
     }
 
+    public func initialBuildStatus() -> (completedFolders: Int, building: Bool, hasIssues: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        return (initialJobs.values.reduce(0) { $0 + $1.completed }, databaseBuildInProgress,
+                databasePreparationError != nil || databaseWriteFailed || !durableErrors.isEmpty || errorCount > 0)
+    }
+
     // Entry point for unsandboxed scanner verification. The App uses the
     // authorized overload, carrying only grants explicitly picked by the user.
     public func start(roots: [URL], watch: Bool = false, forceRebuild: Bool = false) {

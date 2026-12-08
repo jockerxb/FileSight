@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-public enum SearchOrder: Int, CaseIterable { case relevance, modified, created, kind, name, size }
+public enum SearchOrder: Int, CaseIterable, Codable { case relevance, modified, created, kind, name, size }
 
 public final class SearchCancellation {
     private let lock = NSLock()

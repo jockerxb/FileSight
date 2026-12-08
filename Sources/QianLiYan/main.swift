@@ -7,12 +7,14 @@ import UniformTypeIdentifiers
 private final class FilePreviewPanel: NSPanel {
     let previewView: QLPreviewView
     private(set) var fileURL: URL
+    let shortcut: LauncherShortcut
 
-    init?(url: URL, revealTarget: AnyObject, revealAction: Selector) {
+    init?(url: URL, shortcut: LauncherShortcut, revealTarget: AnyObject, revealAction: Selector) {
         let frame = NSRect(x: 0, y: 0, width: 640, height: 480)
         guard let view = QLPreviewView(frame: frame, style: .normal) else { return nil }
         previewView = view
         fileURL = url
+        self.shortcut = shortcut
         super.init(contentRect: frame, styleMask: [.titled, .closable],
                    backing: .buffered, defer: false)
         isReleasedWhenClosed = false
@@ -46,7 +48,7 @@ private final class FilePreviewPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { close() }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.isPreviewSpace {
+        if shortcut.matches(event) {
             if !event.isARepeat { close() }
             return
         }
@@ -113,10 +115,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         UserDefaults.standard.stringArray(forKey: AppDelegate.excludedFoldersKey) ?? []
     )
     let summary = NSTextField(labelWithString: "")
+    private let previewHint = NSTextField(labelWithString: "")
+    private var previewMenuItem: NSMenuItem?
     let countRow = NSStackView()
     let table = NSTableView()
     private let previewGrid = PreviewGrid()
     private let resultMode = ResultModeControl()
+    private let savedSearchButton = NSButton()
+    private lazy var savedSearches = SavedSearchStore.load()
+    private var namingSavedSearch = false
     private var showsPreviewGrid = false
     let results = NSScrollView()
     let more = NSButton(title: L10n.text("继续显示"), target: nil, action: nil)
@@ -124,8 +131,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     let hotkey = LauncherHotKey()
     var statusItem: NSStatusItem!
     var activeShortcut: LauncherShortcut?
+    private var fileResultAction = FileResultAction(rawValue: UserDefaults.standard.integer(forKey: FileResultAction.preferenceKey)) ?? .reveal
+    private var previewShortcut: LauncherShortcut = {
+        let saved = UserDefaults.standard.data(forKey: LauncherShortcut.previewPreferenceKey)
+            .flatMap { try? JSONDecoder().decode(LauncherShortcut.self, from: $0) }
+        return saved.flatMap { $0.isValidForPreview ? $0 : nil } ?? .defaultPreview
+    }()
     var editingShortcut = false
     var settings: SettingsWindow?
+    private static let onboardingKey = "filesight.onboarding-completed"
+    private var needsOnboarding = false
+    private var onboarding: OnboardingWindow?
+    private var onboardingStartedIndex = false
     let downloads = LocalFiles.userHome.appendingPathComponent("Downloads", isDirectory: true)
     var roots: [ScanRoot] = []
     var activeDirectoryAccess: [URL] = []
@@ -187,14 +204,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             guard let self, !self.editingShortcut else { return }
             self.togglePanelFromHotKey(eventTime: eventTime)
         }
-        let saved = UserDefaults.standard.data(forKey: LauncherShortcut.preferenceKey)
-            .flatMap { try? JSONDecoder().decode(LauncherShortcut.self, from: $0) }
-        let preferred = saved.flatMap { $0.isValid ? $0 : nil } ?? .defaultShortcut
+        let preferred = LauncherShortcut.preferredLauncher
         if hotkey.register(preferred) { activeShortcut = preferred }
         applicationCatalog.refreshIfStale()
+        let defaults = UserDefaults.standard
+        let alreadyConfigured = !roots.isEmpty || [LauncherTheme.preferenceKey, LauncherShortcut.preferenceKey,
+            AppLanguage.preferenceKey, Self.excludedFoldersKey].contains { defaults.object(forKey: $0) != nil }
+        needsOnboarding = defaults.object(forKey: Self.onboardingKey) == nil
+            ? !alreadyConfigured : !defaults.bool(forKey: Self.onboardingKey)
+        defaults.set(!needsOnboarding, forKey: Self.onboardingKey)
         if !LoginLaunch.isLoginEvent { showPanel() }
-        startIndex(forceRebuild: false)
+        if !needsOnboarding { startIndex(forceRebuild: false) }
         timer = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: true) { [weak self] _ in self?.pollIndex() }
+    }
+
+    private func showOnboarding() {
+        if onboarding == nil {
+            let window = OnboardingWindow(theme: theme, downloadsPath: downloads.path)
+            window.updateFolders(roots.map(\.path))
+            window.updateShortcut(activeShortcut)
+            window.onPickFolders = { [weak self, weak window] path, onAuthorized in
+                guard let self, let window, let parent = window.window else { return }
+                self.pickFolders(in: parent, startingAt: URL(fileURLWithPath: path, isDirectory: true)) { urls in
+                    guard let selected = self.addFolderAuthorization(urls, selectForSearch: false, startImmediately: false) else {
+                        self.showFolderAuthorizationError(in: parent)
+                        return
+                    }
+                    var seen = Set<String>()
+                    onAuthorized((selected + self.roots.map(\.path)).filter { seen.insert($0).inserted })
+                }
+            }
+            window.onShortcut = { [weak self] in self?.saveShortcut($0) ?? false }
+            window.onRecording = { [weak self] in self?.setShortcutRecording($0) }
+            window.onStartIndex = { [weak self] in
+                guard let self else { return }
+                self.rootScopePath = nil
+                self.onboardingStartedIndex = true
+                self.startIndex(forceRebuild: false)
+                self.updateOnboardingProgress()
+            }
+            window.onFinish = { [weak self] in
+                guard let self else { return }
+                UserDefaults.standard.set(true, forKey: Self.onboardingKey)
+                self.needsOnboarding = false
+                self.onboarding?.close()
+                self.onboarding = nil
+                self.showPanel()
+                if !self.onboardingStartedIndex { self.startIndex(forceRebuild: false) }
+            }
+            onboarding = window
+        }
+        onboarding?.present()
+        updateOnboardingProgress()
+    }
+
+    private func updateOnboardingProgress() {
+        guard onboardingStartedIndex, let onboarding, onboarding.window?.isVisible == true else { return }
+        let state = index.initialBuildStatus()
+        onboarding.updateIndex(completed: state.completedFolders, building: state.building, hasIssues: state.hasIssues)
     }
 
     func restoreDirectoryAuthorization() {
@@ -234,7 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     func applicationDidResignActive(_ notification: Notification) {
         // AppKit hides a panel asynchronously. Keep visibility under one state
         // machine so the next hotkey cannot observe a stale visible state.
-        if panelRequestedVisible { dismissPanel() }
+        if panelRequestedVisible && !namingSavedSearch { dismissPanel() }
     }
 
     func applyApplicationCatalog(_ found: [ApplicationEntry]) {
@@ -255,15 +322,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     func buildApplicationMenu() {
         let main = NSMenu()
         let root = NSMenuItem(); root.submenu = NSMenu(title: L10n.text("千里眼")); main.addItem(root)
-        root.submenu?.addItem(withTitle: L10n.text("设置…"), action: #selector(showSettings), keyEquivalent: ",").target = self
-        root.submenu?.addItem(withTitle: L10n.text("退出千里眼"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        root.submenu?.addItem(withTitle: L10n.settingsTitle, action: #selector(showSettings), keyEquivalent: "").target = self
+        root.submenu?.addItem(withTitle: L10n.text("退出千里眼"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         let editItem = NSMenuItem(); let edit = NSMenu(title: L10n.text("编辑")); editItem.submenu = edit; main.addItem(editItem)
         for (title, action, key) in [(L10n.text("剪切"), #selector(NSText.cut(_:)), "x"), (L10n.text("复制"), #selector(NSText.copy(_:)), "c"), (L10n.text("粘贴"), #selector(NSText.paste(_:)), "v"), (L10n.text("全选"), #selector(NSText.selectAll(_:)), "a")] { edit.addItem(withTitle: title, action: action, keyEquivalent: key) }
         let searchItem = NSMenuItem(); let menu = NSMenu(title: L10n.text("搜索")); searchItem.submenu = menu; main.addItem(searchItem)
         menu.addItem(withTitle: L10n.text("呼出搜索"), action: #selector(showPanel), keyEquivalent: "f").target = self
         menu.addItem(withTitle: L10n.text("刷新索引"), action: #selector(rescan), keyEquivalent: "r").target = self
         let copy = menu.addItem(withTitle: L10n.text("复制完整路径"), action: #selector(copyPath), keyEquivalent: "c"); copy.keyEquivalentModifierMask = [.command, .shift]; copy.target = self
-        menu.addItem(withTitle: L10n.text("快速查看"), action: #selector(previewSelected), keyEquivalent: "y").target = self
+        let previewItem = menu.addItem(withTitle: L10n.text("快速查看"), action: #selector(previewSelected),
+                                       keyEquivalent: previewShortcut.matches(LauncherShortcut.defaultPreview) ? "y" : "")
+        previewItem.target = self
+        previewMenuItem = previewItem
         NSApp.mainMenu = main
     }
 
@@ -272,11 +342,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if let button = statusItem.button {
             button.image = Branding.mark()
             button.image?.isTemplate = true
-            button.target = self; button.action = #selector(showStatusMenu)
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.setAccessibilityLabel(L10n.text("千里眼菜单栏"))
-            button.toolTip = L10n.text("千里眼 · 点击打开菜单")
         }
+        let menu = NSMenu()
+        menu.addItem(withTitle: L10n.text("呼出搜索"), action: #selector(showPanel), keyEquivalent: "").target = self
+        menu.addItem(withTitle: L10n.settingsTitle, action: #selector(showSettings), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: L10n.text("退出千里眼"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "").target = NSApp
+        menu.delegate = self
+        statusItem.menu = menu
     }
 
     func configure(_ button: NSButton, title: String, action: Selector) {
@@ -289,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.title = L10n.text("千里眼 · 快速搜索")
         panel.delegate = self
         panel.onCancel = { [weak self] in self?.cancelSearch() }
-        panel.onPreviewSpace = { [weak self] isRepeat in self?.handlePreviewSpace(isRepeat: isRepeat) ?? false }
+        panel.onKeyDown = { [weak self] event in self?.handleSearchKey(event) ?? false }
         panel.isFloatingPanel = true; panel.level = .floating
         // Automatic hiding would create a second, asynchronous source of truth.
         panel.hidesOnDeactivate = false
@@ -308,10 +382,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         field.placeholderAttributedString = NSAttributedString(string: L10n.text("搜索 App 或本地文件…"), attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 27, weight: .regular)])
         field.delegate = self; field.setAccessibilityLabel(L10n.text("搜索 App 或文件名"))
         resultMode.onSelection = { [weak self] in self?.resultModeChanged() }
-        for view in [logo, field, resultMode] { top.addSubview(view); view.translatesAutoresizingMaskIntoConstraints = false }
+        savedSearchButton.image = NSImage(systemSymbolName: "bookmark", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        savedSearchButton.title = ""
+        savedSearchButton.isBordered = false
+        savedSearchButton.imagePosition = .imageOnly
+        savedSearchButton.target = self
+        savedSearchButton.action = #selector(showSavedSearches)
+        savedSearchButton.toolTip = L10n.text("已保存的搜索")
+        savedSearchButton.setAccessibilityLabel(L10n.text("已保存的搜索"))
+        for view in [logo, field, savedSearchButton, resultMode] { top.addSubview(view); view.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
             logo.leadingAnchor.constraint(equalTo: top.leadingAnchor, constant: 24), logo.centerYAnchor.constraint(equalTo: top.centerYAnchor), logo.widthAnchor.constraint(equalToConstant: 34), logo.heightAnchor.constraint(equalTo: logo.widthAnchor),
-            field.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 13), field.centerYAnchor.constraint(equalTo: top.centerYAnchor, constant: 3), field.trailingAnchor.constraint(equalTo: resultMode.leadingAnchor, constant: -14), field.heightAnchor.constraint(equalToConstant: 40),
+            field.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 13), field.centerYAnchor.constraint(equalTo: top.centerYAnchor, constant: 3), field.trailingAnchor.constraint(equalTo: savedSearchButton.leadingAnchor, constant: -10), field.heightAnchor.constraint(equalToConstant: 40),
+            savedSearchButton.trailingAnchor.constraint(equalTo: resultMode.leadingAnchor, constant: -8),
+            savedSearchButton.centerYAnchor.constraint(equalTo: top.centerYAnchor),
+            savedSearchButton.widthAnchor.constraint(equalToConstant: 28),
+            savedSearchButton.heightAnchor.constraint(equalToConstant: 26),
             resultMode.trailingAnchor.constraint(equalTo: top.trailingAnchor, constant: -24),
             resultMode.centerYAnchor.constraint(equalTo: top.centerYAnchor)
         ])
@@ -383,10 +470,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         table.style = .plain
         table.headerView = nil; table.rowHeight = 66; table.intercellSpacing = .zero
         table.backgroundColor = .clear; table.selectionHighlightStyle = .regular; table.focusRingType = .none
-        table.dataSource = self; table.delegate = self; table.target = self; table.doubleAction = #selector(performSelected)
+        table.dataSource = self; table.delegate = self; table.target = self; table.doubleAction = #selector(tableDoubleClick)
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         let actions = NSMenu()
-        actions.addItem(withTitle: L10n.text("打开应用"), action: #selector(performSelected), keyEquivalent: "").target = self
+        actions.addItem(withTitle: L10n.text("直接打开"), action: #selector(openContextResult(_:)), keyEquivalent: "").target = self
         actions.addItem(withTitle: L10n.text("在访达中显示"), action: #selector(revealContextResult(_:)), keyEquivalent: "").target = self
         actions.addItem(withTitle: L10n.text("快速查看"), action: #selector(previewContextResult(_:)), keyEquivalent: "").target = self
         actions.addItem(withTitle: L10n.text("复制完整路径"), action: #selector(copyPath), keyEquivalent: "").target = self
@@ -411,7 +498,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         configure(more, title: L10n.text("再显示 100 项"), action: #selector(showMore))
         more.isHidden = true
         summary.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); summary.textColor = .secondaryLabelColor
-        for view in [summary, NSView(), more] { countRow.addArrangedSubview(view) }
+        previewHint.font = .systemFont(ofSize: 11)
+        previewHint.textColor = .secondaryLabelColor
+        previewHint.isHidden = true
+        countRow.spacing = 12
+        for view in [summary, previewHint, NSView(), more] { countRow.addArrangedSubview(view) }
         countRow.edgeInsets = NSEdgeInsets(top: 0, left: 23, bottom: 0, right: 22); countRow.heightAnchor.constraint(equalToConstant: 29).isActive = true
         indexProgress.style = .bar
         indexProgress.isIndeterminate = true
@@ -461,6 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         authorize.contentTintColor = theme == .dark ? theme.background : .white
         typePicker.updateTheme(theme)
         resultMode.updateTheme(theme)
+        savedSearchButton.contentTintColor = .secondaryLabelColor
         filtersView.updateTheme(theme)
         table.needsDisplay = true
     }
@@ -469,6 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     @objc func showPanel() { presentPanel(eventTime: nil) }
     func presentPanel(eventTime: TimeInterval?) {
+        if needsOnboarding { showOnboarding(); return }
         let started = ProcessInfo.processInfo.systemUptime
         panelRequestedVisible = true
         panelTransition &+= 1
@@ -523,6 +616,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         else { dismissPanel() }
     }
     func togglePanelFromHotKey(eventTime: TimeInterval) {
+        guard !namingSavedSearch else { return }
+        if needsOnboarding { showOnboarding(); return }
         hotkeyEventCount += 1
         if panelRequestedVisible {
             hotkeyHideCount += 1
@@ -555,13 +650,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard notification.object as? NSWindow === panel, panelRequestedVisible, previewPanel == nil else { return }
+        guard notification.object as? NSWindow === panel, panelRequestedVisible, previewPanel == nil, !namingSavedSearch else { return }
         // A non-activating panel can lose key status without the application
         // resigning active. Close synchronously; never infer state from the
         // asynchronously updated NSWindow.isVisible property.
         dismissPanel()
     }
     func controlTextDidChange(_ obj: Notification) {
+        panel.resetPreviewPointerIntent()
         if (field.currentEditor() as? NSTextView)?.hasMarkedText() == true { return }
         if directoryFragment != nil { selectedFolderPath = nil }
         requestSearch(resetLimit: true)
@@ -603,6 +699,150 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let directories = forFiles ? [rootScopePath, selectedFolderPath] : [selectedFolderPath]
         return .parse(searchInput, excludedFolders: excludedFolders, typeScope: fileTypeScope,
                       filters: searchFilters, exactDirectories: directories.compactMap { $0 })
+    }
+
+    @objc private func showSavedSearches() {
+        let menu = makeSavedSearchMenu()
+        let bounds = savedSearchButton.bounds
+        let x = bounds.maxX - menu.size.width
+        let y = savedSearchButton.isFlipped ? bounds.maxY + 4 : bounds.minY - 4
+        menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: savedSearchButton)
+    }
+
+    private var currentSearchCriteria: SavedSearch.Criteria {
+        SavedSearch.Criteria(query: searchInput, rootPath: rootScopePath, folderPath: selectedFolderPath,
+                             type: fileTypeScope, filters: searchFilters, order: order, ascending: ascending)
+    }
+
+    private func savedSearch(matching criteria: SavedSearch.Criteria) -> SavedSearch? {
+        savedSearches.first { $0.criteria.matches(criteria) }
+    }
+
+    private func makeSavedSearchMenu() -> NSMenu {
+        let menu = NSMenu(title: L10n.text("已保存的搜索"))
+        menu.autoenablesItems = false
+        let heading = NSMenuItem(title: L10n.text("已保存的搜索"), action: nil, keyEquivalent: "")
+        heading.isEnabled = false
+        menu.addItem(heading)
+        let remove = NSMenu(title: L10n.text("删除已保存的搜索"))
+        for saved in savedSearches {
+            let item = menu.addItem(withTitle: saved.name, action: #selector(restoreSavedSearch(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = saved
+            let detail = saved.criteria.menuSummary(named: saved.name)
+            if !detail.isEmpty {
+                if #available(macOS 14.4, *) { item.subtitle = detail }
+                item.toolTip = detail
+            }
+            let delete = remove.addItem(withTitle: saved.name, action: #selector(deleteSavedSearch(_:)), keyEquivalent: "")
+            delete.target = self
+            delete.representedObject = saved.id
+        }
+        menu.addItem(.separator())
+        if hasSearchRequest, let duplicate = savedSearch(matching: currentSearchCriteria) {
+            let saved = menu.addItem(withTitle: L10n.format("已保存为「%@」", duplicate.name), action: nil, keyEquivalent: "")
+            saved.isEnabled = false
+        } else {
+            let save = menu.addItem(withTitle: L10n.text("保存当前搜索…"), action: #selector(saveCurrentSearch), keyEquivalent: "")
+            save.target = self
+            save.isEnabled = hasSearchRequest
+        }
+        if !savedSearches.isEmpty {
+            let manage = NSMenuItem(title: remove.title, action: nil, keyEquivalent: "")
+            manage.submenu = remove
+            menu.addItem(manage)
+        }
+        menu.update()
+        return menu
+    }
+
+    @objc private func saveCurrentSearch() {
+        guard hasSearchRequest else { return }
+        let criteria = currentSearchCriteria
+        if let duplicate = savedSearch(matching: criteria) {
+            updateSearchDisplay(message: L10n.format("已保存为「%@」", duplicate.name))
+            return
+        }
+        let dialog = NSAlert()
+        dialog.messageText = L10n.text("保存搜索")
+        dialog.addButton(withTitle: L10n.text("保存"))
+        dialog.addButton(withTitle: L10n.text("取消"))
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 288, height: 24))
+        input.setAccessibilityLabel(L10n.text("搜索名称"))
+        input.placeholderString = L10n.text("搜索名称")
+        input.stringValue = String(searchInput.prefix(48))
+        dialog.accessoryView = input
+        dialog.window.initialFirstResponder = input
+        let sorting = order == .relevance ? L10n.text("名称匹配度") : sort.title + " · " + direction.title
+        let scopeTitle = L10n.text(roots.isEmpty ? "仅搜索 App" : "全部目录")
+        let details = criteria.confirmationSummary(defaultScope: scopeTitle, sorting: sorting)
+        dialog.informativeText = details
+        namingSavedSearch = true
+        defer {
+            if panelRequestedVisible { panel.makeKey(); panel.makeFirstResponder(field) }
+            namingSavedSearch = false
+        }
+        while dialog.runModal() == .alertFirstButtonReturn {
+            let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty || name.count > 48 {
+                dialog.informativeText = L10n.text("请输入 1 至 48 个字符的名称。")
+            } else if savedSearches.contains(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+                dialog.informativeText = L10n.text("已有同名搜索，请换个名称。")
+            } else {
+                let search = SavedSearch(id: UUID(), name: name, criteria: criteria)
+                if updateSavedSearches([search] + savedSearches) {
+                    updateSearchDisplay(message: L10n.format("已保存「%@」", name))
+                }
+                return
+            }
+        }
+    }
+
+    @objc private func restoreSavedSearch(_ sender: NSMenuItem) {
+        guard let saved = sender.representedObject as? SavedSearch else { return }
+        restore(saved)
+    }
+
+    private func restore(_ saved: SavedSearch) {
+        let criteria = saved.criteria
+        guard criteria.isAuthorized(in: roots) else {
+            updateSearchDisplay(message: L10n.text("请先授权此搜索使用的目录"))
+            return
+        }
+        field.stringValue = criteria.query
+        rootScopePath = criteria.rootPath
+        selectedFolderPath = criteria.folderPath
+        fileTypeScope = criteria.type
+        searchFilters = criteria.filters
+        searchFilters.date = searchFilters.date?.resolved()
+        order = Self.visibleOrders.contains(criteria.order) ? criteria.order : .relevance
+        ascending = criteria.ascending
+        filtersView.isHidden = true
+        refreshScopeMenu()
+        sort.selectItem(at: Self.visibleOrders.firstIndex(of: order) ?? 0)
+        updateDirection()
+        if fileTypeScope == .all { typePicker.select(searchFilters.types) }
+        else { typePicker.select(fileTypeScope) }
+        updateTypeLabels(nil)
+        updateIndexProgress()
+        requestSearch(resetLimit: true, keepVisibleResults: false)
+        panel.makeFirstResponder(field)
+    }
+
+    @objc private func deleteSavedSearch(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        _ = updateSavedSearches(savedSearches.filter { $0.id != id })
+    }
+
+    private func updateSavedSearches(_ next: [SavedSearch]) -> Bool {
+        do {
+            try SavedSearchStore.save(next)
+            savedSearches = next
+            return true
+        } catch {
+            updateSearchDisplay(message: L10n.text("无法更新已保存的搜索"))
+            return false
+        }
     }
 
     func requestSearch(resetLimit: Bool, keepVisibleResults: Bool = true) {
@@ -832,11 +1072,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         // Keep the body in the stack so it can absorb the intermediate
         // heights even when there are no results to draw.
         results.isHidden = rows.isEmpty
-        countRow.isHidden = message.isEmpty
+        updateSearchFooter()
         let shownFiles = rows.reduce(into: 0) { if case .file = $1 { $0 += 1 } }
         more.isHidden = shownFiles >= totalMatches || loading
         resizePanel()
         updatePreviewViewport()
+    }
+
+    private func updateSearchFooter() {
+        let showHint = showsPreviewGrid && rows.contains { result in
+            if case .file(let entry) = result { return entry.kind != "文件夹" }
+            return false
+        }
+        previewHint.isHidden = !showHint
+        if showHint {
+            previewHint.stringValue = previewShortcut.matches(.defaultPreview)
+                ? L10n.text("按下空格键预览文件")
+                : L10n.format("按下 %@ 预览文件", previewShortcut.label)
+        }
+        countRow.isHidden = summary.stringValue.isEmpty && !showHint
     }
 
     @objc private func resultViewportChanged(_ notification: Notification) {
@@ -853,18 +1107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         dateChip.show(parsed.date.map(L10n.dateFilterTitle))
         folderChip.show(selectedFolderPath.map(L10n.folderName) ?? parsed.folder.map { L10n.format("目录含 %@", $0) })
         folderChip.toolTip = selectedFolderPath
-        var advancedLabels: [String] = []
-        if let date = searchFilters.date { advancedLabels.append(L10n.dateFilterTitle(date)) }
-        if let minimum = searchFilters.minimumBytes {
-            advancedLabels.append("≥ " + (Double(minimum) / 1_000_000).formatted() + " MB")
-        }
-        if let maximum = searchFilters.maximumBytes {
-            advancedLabels.append("≤ " + (Double(maximum) / 1_000_000).formatted() + " MB")
-        }
-        if !searchFilters.extensions.isEmpty { advancedLabels.append(searchFilters.extensions.sorted().joined(separator: ", ")) }
-        if !searchFilters.types.isEmpty {
-            advancedLabels.append(FileTypeScope.allCases.filter(searchFilters.types.contains).map { L10n.text($0.title) }.joined(separator: ", "))
-        }
+        let advancedLabels = L10n.advancedFilterLabels(searchFilters)
         let advanced = !advancedLabels.isEmpty
         let label = advancedLabels.joined(separator: " · ")
         advancedChip.show(advanced ? label : nil)
@@ -999,6 +1242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         requestSearch(resetLimit: true)
     }
     func pollIndex() {
+        updateOnboardingProgress()
         guard panel.isVisible else { return }
         applicationCatalog.refreshIfStale()
         updateIndexProgress()
@@ -1103,33 +1347,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
             startIndex(forceRebuild: false)
         } catch {
-            alert(L10n.text("无法移除授权"), L10n.diagnostic(error.localizedDescription))
+            alert(L10n.text("无法撤销授权"), L10n.diagnostic(error.localizedDescription))
         }
     }
 
     @objc func chooseFolders() { pickFolders() }
 
-    private func pickFolders(in window: NSWindow? = nil) {
+    private func pickFolders(in window: NSWindow? = nil, startingAt directory: URL? = nil,
+                             onSelection: (([URL]) -> Void)? = nil) {
         let dialog = NSOpenPanel()
         dialog.canChooseFiles = false
         dialog.canChooseDirectories = true
         dialog.canCreateDirectories = false
         dialog.allowsMultipleSelection = true
-        dialog.directoryURL = downloads
+        dialog.directoryURL = directory ?? downloads
         dialog.prompt = L10n.text("授权只读")
         dialog.message = L10n.text("只读搜索你选中的本地目录。授权与文件元数据索引仅保存在本机沙盒。")
         if let window {
             dialog.beginSheetModal(for: window) { [weak self] response in
-                if response == .OK { self?.addFolderAuthorization(dialog.urls, selectForSearch: false) }
+                guard response == .OK else { return }
+                if let onSelection { onSelection(dialog.urls) }
+                else if self?.addFolderAuthorization(dialog.urls, selectForSearch: false) == nil {
+                    self?.showFolderAuthorizationError(in: window)
+                }
             }
         } else {
-            if dialog.runModal() == .OK { addFolderAuthorization(dialog.urls, selectForSearch: true) }
+            if dialog.runModal() == .OK, addFolderAuthorization(dialog.urls, selectForSearch: true) == nil {
+                showFolderAuthorizationError()
+            }
             refreshScopeMenu()
             presentPanel(eventTime: nil)
         }
     }
 
-    private func addFolderAuthorization(_ urls: [URL], selectForSearch: Bool) {
+    private func addFolderAuthorization(_ urls: [URL], selectForSearch: Bool, startImmediately: Bool = true) -> [String]? {
         do {
             let selected = try urls.map(ScanRoot.authorized)
             var existing = Set(roots.map(\.path))
@@ -1142,15 +1393,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 rootScopePath = selected.count == 1 ? selected[0].path : nil
                 selectedFolderPath = nil
             }
-            if !additional.isEmpty { startIndex(forceRebuild: false) }
+            if !additional.isEmpty && startImmediately { startIndex(forceRebuild: false) }
             else if selectForSearch {
                 refreshScopeMenu()
                 updateIndexProgress()
                 requestSearch(resetLimit: true, keepVisibleResults: false)
             }
-        } catch {
-            alert(L10n.text("无法授权目录"), L10n.text("请选择可读取的本地文件夹；未更改原有搜索范围。"))
-        }
+            return selected.map(\.path)
+        } catch { return nil }
+    }
+
+    private func showFolderAuthorizationError(in window: NSWindow? = nil) {
+        let dialog = NSAlert()
+        dialog.messageText = L10n.text("无法授权目录")
+        dialog.informativeText = L10n.text("请选择可读取的本地文件夹；未更改原有搜索范围。")
+        dialog.addButton(withTitle: L10n.text("确定"))
+        if let window {
+            DispatchQueue.main.async { dialog.beginSheetModal(for: window, completionHandler: nil) }
+        } else { dialog.runModal() }
     }
 
     func startIndex(forceRebuild: Bool) {
@@ -1171,7 +1431,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         requestSearch(resetLimit: true, keepVisibleResults: false)
         pollIndex()
     }
-    @objc func rescan() { startIndex(forceRebuild: true) }
+    @objc func rescan() {
+        guard !needsOnboarding else { showOnboarding(); return }
+        startIndex(forceRebuild: true)
+    }
     var selectedResult: LauncherResult? {
         let row = showsPreviewGrid ? previewGrid.selectionIndexPaths.first?.item ?? -1 : table.selectedRow
         return rows.indices.contains(row) ? rows[row] : nil
@@ -1183,6 +1446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let selected = selectedResult?.path
         showsPreviewGrid = showGrid
         results.documentView = showGrid ? previewGrid : table
+        updateSearchFooter()
         resizePanel()
         updatePreviewViewport()
         reloadResults(preserving: selected, revealSelection: true)
@@ -1242,21 +1506,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 30, weight: .regular))
             card.show(name: entry.name, path: entry.path, icon: icon,
-                      mediaURL: media ? localPreviewURL(for: entry.path) : nil)
+                      mediaURL: media ? authorizedLocalURL(for: entry.path) : nil)
         }
         return card
     }
-    @objc func performSelected() {
+    @objc private func tableDoubleClick() {
+        guard table.clickedRow >= 0 else { return }
+        performSelected()
+    }
+
+    private func performSelected(alternate: Bool = false) {
         guard !awaitingReplacement, let selectedResult else { return }
-        switch selectedResult {
+        if case .file = selectedResult, fileResultAction.resolving(alternate: alternate) == .reveal {
+            revealInFinder(path: selectedResult.path)
+        } else {
+            openResult(selectedResult)
+        }
+    }
+
+    @objc private func openContextResult(_ sender: NSMenuItem) {
+        guard !awaitingReplacement, let result = sender.representedObject as? LauncherResult else { return }
+        openResult(result)
+    }
+
+    private func openResult(_ result: LauncherResult) {
+        switch result {
         case .application(let entry):
             let configuration = NSWorkspace.OpenConfiguration()
             NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: entry.path), configuration: configuration)
-        case .file:
-            revealInFinder(path: selectedResult.path)
-            return
+            dismissPanel()
+        case .file(let entry):
+            guard let url = authorizedLocalURL(for: entry.path, directory: entry.kind == "文件夹") else {
+                updateSearchDisplay(message: L10n.text("无法打开此本地文件"))
+                return
+            }
+            let transition = panelTransition
+            NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
+                DispatchQueue.main.async {
+                    guard let self, self.panelTransition == transition else { return }
+                    if error == nil { self.dismissPanel() }
+                    else { self.updateSearchDisplay(message: L10n.text("无法打开此本地文件")) }
+                }
+            }
         }
-        dismissPanel()
     }
     @objc func revealContextResult(_ item: NSMenuItem) {
         guard !awaitingReplacement, let path = item.representedObject as? String else { return }
@@ -1271,14 +1563,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         previewFile(path: entry.path)
     }
 
-    private func handlePreviewSpace(isRepeat: Bool) -> Bool {
+    private func handleSearchKey(_ event: NSEvent) -> Bool {
+        guard (panel.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        if previewShortcut.matches(event) { return handlePreviewShortcut(isRepeat: event.isARepeat) }
+        guard let modifiers = event.resultReturnModifiers, suggestionsView.isHidden,
+              let responder = panel.firstResponder,
+              responder === table || responder === previewGrid || responder === field.currentEditor() else { return false }
+        if !event.isARepeat { performSelected(alternate: modifiers == .shift) }
+        return true
+    }
+
+    private func handlePreviewShortcut(isRepeat: Bool) -> Bool {
         if let previewPanel {
             if !isRepeat { previewPanel.close() }
             return true
         }
-        guard !awaitingReplacement,
-              (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return false }
+        guard !awaitingReplacement else { return false }
+        if let editor = panel.firstResponder as? NSTextView, editor !== field.currentEditor() { return false }
         let usingResultKeyboard = panel.firstResponder === table || panel.firstResponder === previewGrid
+        if previewShortcut.matches(LauncherShortcut.defaultPreview) && !usingResultKeyboard && !panel.pointerMovedSinceTyping {
+            return false
+        }
         let result = hoveredResult() ?? (usingResultKeyboard ? selectedResult : nil)
         guard case .file(let entry) = result, entry.kind != "文件夹" else { return false }
         if !isRepeat { previewFile(path: entry.path) }
@@ -1300,19 +1605,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard !awaitingReplacement, let path = item.representedObject as? String else { return }
         previewFile(path: path)
     }
-    private func localPreviewURL(for path: String) -> URL? {
+    private func authorizedLocalURL(for path: String, directory: Bool = false) -> URL? {
         let url = URL(fileURLWithPath: path)
+        guard roots.contains(where: { (directory && path == $0.path) || path.hasPrefix($0.path == "/" ? "/" : $0.path + "/") }),
+              let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
         var info = stat()
-        guard roots.contains(where: { path.hasPrefix($0.path == "/" ? "/" : $0.path + "/") }),
-              url.resolvingSymlinksInPath().path == path,
-              lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+        guard String(cString: resolved) == path,
+              lstat(path, &info) == 0, info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG),
               info.st_flags & UInt32(SF_DATALESS) == 0,
               (try? LocalFiles.isLocal(url)) == true else { return nil }
         return url
     }
 
     private func previewFile(path: String) {
-        guard let url = localPreviewURL(for: path) else {
+        guard let url = authorizedLocalURL(for: path) else {
             summary.stringValue = L10n.text("这个文件无法在本机预览")
             return
         }
@@ -1321,7 +1628,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             previewPanel.makeKeyAndOrderFront(nil)
             return
         }
-        guard let window = FilePreviewPanel(url: url, revealTarget: self, revealAction: #selector(revealPreviewedFile(_:))) else { return }
+        guard let window = FilePreviewPanel(url: url, shortcut: previewShortcut,
+                                            revealTarget: self, revealAction: #selector(revealPreviewedFile(_:))) else { return }
         window.delegate = self
         window.level = panel.level
         window.collectionBehavior = panel.collectionBehavior
@@ -1353,11 +1661,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         summary.stringValue = L10n.text("已复制路径")
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === statusItem?.menu {
+            updateStatusMenuShortcut(menu)
+            return
+        }
         if !showsPreviewGrid, table.clickedRow >= 0 {
             table.selectRowIndexes(IndexSet(integer: table.clickedRow), byExtendingSelection: false)
         }
-        if case .application = selectedResult { menu.item(at: 0)?.isHidden = false }
-        else { menu.item(at: 0)?.isHidden = true }
+        let result = selectedResult
+        if let open = menu.item(at: 0) {
+            open.representedObject = result
+            open.isHidden = result == nil
+            if case .application = result { open.title = L10n.text("打开应用") }
+            else { open.title = L10n.text("直接打开") }
+        }
         // Keep the clicked path even if a background search refreshes the table.
         let reveal = menu.item(withTitle: L10n.text("在访达中显示"))
         reveal?.representedObject = selectedResult?.path
@@ -1371,17 +1688,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             preview?.isHidden = true
         }
     }
-    @objc private func showStatusMenu() {
-        guard let button = statusItem.button else { return }
-        let menu = NSMenu()
-        menu.addItem(withTitle: L10n.text("呼出搜索") + "  " + (activeShortcut?.label ?? L10n.text("菜单栏")), action: #selector(showPanel), keyEquivalent: "").target = self
-        menu.addItem(.separator())
-        menu.addItem(withTitle: L10n.text("设置…"), action: #selector(showSettings), keyEquivalent: ",").target = self
-        menu.addItem(.separator())
-        menu.addItem(withTitle: L10n.text("退出千里眼"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.popUp(positioning: nil, at: .zero, in: button)
+
+    private func updateStatusMenuShortcut(_ menu: NSMenu) {
+        guard let search = menu.item(at: 0) else { return }
+        let title = L10n.text("呼出搜索")
+        guard let shortcut = activeShortcut else {
+            search.attributedTitle = nil
+            search.title = title
+            return
+        }
+        // AppKit normalizes arrow key equivalents to triangles. Display the recorded
+        // label as text, and let the registered global shortcut handle the key event.
+        let font = NSFont.menuFont(ofSize: 0)
+        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        let widestTitle = menu.items.dropFirst().map { width($0.title) }.max() ?? 0
+        let rightEdge = ceil(max(width(title) + width(shortcut.label), widestTitle) + 30)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: rightEdge, options: [:])]
+        search.attributedTitle = NSAttributedString(
+            string: title + "\t" + shortcut.label, attributes: [.font: font, .paragraphStyle: paragraph]
+        )
     }
     @objc func showSettings() {
+        guard !needsOnboarding else { showOnboarding(); return }
         if settings == nil {
             let controller = SettingsWindow(productTitle: productTitle)
             controller.onTheme = { [weak self] selected in
@@ -1391,12 +1720,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self.applyTheme()
             }
             controller.onShortcut = { [weak self] in self?.saveShortcut($0) ?? false }
-            controller.onRecording = { [weak self] recording in
-                guard let self else { return }
-                self.editingShortcut = recording
-                if recording { self.hotkey.suspend() }
-                else if let shortcut = self.activeShortcut { self.hotkey.resume(shortcut) }
+            controller.onPreviewShortcut = { [weak self] in self?.savePreviewShortcut($0) ?? false }
+            controller.onFileResultAction = { [weak self] action in
+                self?.fileResultAction = action
+                UserDefaults.standard.set(action.rawValue, forKey: FileResultAction.preferenceKey)
             }
+            controller.onRecording = { [weak self] in self?.setShortcutRecording($0) }
             controller.onAddFolders = { [weak self] in
                 guard let self, let window = self.settings?.window else { return }
                 self.pickFolders(in: window)
@@ -1408,10 +1737,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             settings = controller
         }
         dismissPanel()
-        settings?.update(theme: theme, shortcut: activeShortcut, authorizedFolders: roots.map(\.path))
+        settings?.update(theme: theme, shortcut: activeShortcut, previewShortcut: previewShortcut,
+                         fileAction: fileResultAction, authorizedFolders: roots.map(\.path))
         NSApp.activate(ignoringOtherApps: true)
         settings?.showWindow(nil)
         settings?.window?.makeKeyAndOrderFront(nil)
+    }
+    private func setShortcutRecording(_ recording: Bool) {
+        editingShortcut = recording
+        if recording { hotkey.suspend() }
+        else if let shortcut = activeShortcut { hotkey.resume(shortcut) }
     }
     private func editExcludedFolders() {
         guard let window = settings?.window else { return }
@@ -1438,21 +1773,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     func confirmClearDirectoryAuthorization() {
         guard let window = settings?.window, !roots.isEmpty else { return }
         let dialog = NSAlert()
-        dialog.messageText = L10n.text("取消全部目录授权？")
+        dialog.messageText = L10n.text("撤销全部目录授权？")
         dialog.informativeText = L10n.text("将停止文件搜索并清除已保存的目录凭证。App 搜索不受影响。")
         dialog.addButton(withTitle: L10n.text("保留"))
-        dialog.addButton(withTitle: L10n.text("取消全部授权"))
+        dialog.addButton(withTitle: L10n.text("撤销全部授权"))
         dialog.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertSecondButtonReturn, let self else { return }
             self.revokeFolders(Set(self.roots.map(\.path)))
         }
     }
     func saveShortcut(_ next: LauncherShortcut) -> Bool {
-        guard hotkey.register(next) else { return false }
+        guard !next.matches(previewShortcut), hotkey.register(next) else { return false }
         activeShortcut = next
         if let data = try? JSONEncoder().encode(next) {
             UserDefaults.standard.set(data, forKey: LauncherShortcut.preferenceKey)
         }
+        return true
+    }
+
+    private func savePreviewShortcut(_ next: LauncherShortcut) -> Bool {
+        guard next.isValidForPreview, !next.matches(LauncherShortcut.preferredLauncher), activeShortcut?.matches(next) != true,
+              let data = try? JSONEncoder().encode(next) else { return false }
+        previewShortcut = next
+        UserDefaults.standard.set(data, forKey: LauncherShortcut.previewPreferenceKey)
+        previewMenuItem?.keyEquivalent = next.matches(LauncherShortcut.defaultPreview) ? "y" : ""
+        updateSearchFooter()
         return true
     }
     func showIssues() {

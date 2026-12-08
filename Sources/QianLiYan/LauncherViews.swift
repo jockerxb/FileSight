@@ -144,13 +144,36 @@ final class ResultModeControl: NSStackView {
 
 final class FileTypePicker: NSStackView {
     private final class Segment: NSButton {
+        private final class Underline: NSView {
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        }
+
+        private let underline = Underline()
+
         override var intrinsicContentSize: NSSize {
-            let size = super.intrinsicContentSize
-            return NSSize(width: size.width + (L10n.language == .english ? 10 : 14), height: 28)
+            NSSize(width: super.intrinsicContentSize.width + 8, height: 28)
+        }
+
+        func update(selected: Bool, tint: NSColor) {
+            if underline.superview == nil {
+                underline.wantsLayer = true
+                underline.layer?.cornerRadius = 1
+                addSubview(underline)
+                underline.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    underline.centerXAnchor.constraint(equalTo: centerXAnchor),
+                    underline.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+                    underline.widthAnchor.constraint(equalToConstant: 16),
+                    underline.heightAnchor.constraint(equalToConstant: 2)
+                ])
+            }
+            underline.layer?.backgroundColor = tint.cgColor
+            underline.isHidden = !selected
+            contentTintColor = selected ? tint : .secondaryLabelColor
         }
     }
 
-    private var segments: [NSButton] = []
+    private var segments: [Segment] = []
     private var selection: Set<FileTypeScope> = [.all]
     private var theme: LauncherTheme = .light
     var onSelection: ((FileTypeScope) -> Void)?
@@ -161,8 +184,6 @@ final class FileTypePicker: NSStackView {
         alignment = .centerY
         spacing = 2
         edgeInsets = NSEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
-        wantsLayer = true
-        layer?.cornerRadius = 8
         setAccessibilityRole(.group)
         setAccessibilityLabel(L10n.text("按文件类型筛选"))
         toolTip = L10n.text("仅统计文件和文件夹，不含应用及拼写近似结果")
@@ -172,9 +193,6 @@ final class FileTypePicker: NSStackView {
             button.tag = type.rawValue
             button.isBordered = false
             button.font = .monospacedDigitSystemFont(ofSize: L10n.language == .english ? 12 : 13, weight: .regular)
-            button.contentTintColor = .labelColor
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 6
             button.setAccessibilityRole(.radioButton)
             button.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
             button.heightAnchor.constraint(equalToConstant: 28).isActive = true
@@ -206,8 +224,6 @@ final class FileTypePicker: NSStackView {
 
     func updateTheme(_ theme: LauncherTheme) {
         self.theme = theme
-        layer?.backgroundColor = (theme == .dark ? NSColor.white.withAlphaComponent(0.08)
-                                                  : NSColor(srgbRed: 0.925, green: 0.925, blue: 0.95, alpha: 1)).cgColor
         updateSelection()
     }
 
@@ -217,11 +233,7 @@ final class FileTypePicker: NSStackView {
             let selected = type.map(selection.contains) ?? false
             button.setAccessibilityRole(selection.count > 1 ? .checkBox : .radioButton)
             button.setAccessibilityValue(NSNumber(value: selected))
-            button.layer?.backgroundColor = selected
-                ? (theme == .dark ? NSColor.white.withAlphaComponent(0.17) : NSColor.white).cgColor
-                : nil
-            button.layer?.borderColor = theme.border.cgColor
-            button.layer?.borderWidth = selected ? 1 : 0
+            button.update(selected: selected, tint: theme.brand)
         }
     }
 
@@ -258,18 +270,20 @@ final class FilterChip: NSButton {
 }
 
 extension NSEvent {
-    var isPreviewSpace: Bool {
-        type == .keyDown && charactersIgnoringModifiers == " " &&
-            modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+    var resultReturnModifiers: NSEvent.ModifierFlags? {
+        guard type == .keyDown, charactersIgnoringModifiers == "\r" || charactersIgnoringModifiers == "\u{3}" else { return nil }
+        let modifiers = modifierFlags.intersection([.command, .control, .option, .shift])
+        return modifiers.isEmpty || modifiers == .shift ? modifiers : nil
     }
 }
 
 final class SearchPanel: NSPanel {
     var onCancel: (() -> Void)?
-    var onPreviewSpace: ((_ isRepeat: Bool) -> Bool)?
+    var onKeyDown: ((NSEvent) -> Bool)?
     private var resizeTimer: Timer?
     private var resizeTarget: CGFloat?
     private var pointerOnScreen: NSPoint?
+    private(set) var pointerMovedSinceTyping = false
     var previewPointer: NSPoint {
         convertPoint(fromScreen: pointerOnScreen ?? NSEvent.mouseLocation)
     }
@@ -296,17 +310,21 @@ final class SearchPanel: NSPanel {
         switch event.type {
         case .mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .rightMouseDragged:
             pointerOnScreen = convertPoint(toScreen: event.locationInWindow)
+            pointerMovedSinceTyping = true
         default:
             break
         }
-        if event.isPreviewSpace, onPreviewSpace?(event.isARepeat) == true { return }
+        if event.type == .keyDown, onKeyDown?(event) == true { return }
         super.sendEvent(event)
     }
 
     override func orderOut(_ sender: Any?) {
         pointerOnScreen = nil
+        resetPreviewPointerIntent()
         super.orderOut(sender)
     }
+
+    func resetPreviewPointerIntent() { pointerMovedSinceTyping = false }
 
     func resizeKeepingTop(to height: CGFloat) {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion

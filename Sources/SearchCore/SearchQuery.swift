@@ -34,7 +34,7 @@ public enum FileCategory: String, CaseIterable, Hashable {
     }
 }
 
-public enum FileTypeScope: Int, CaseIterable {
+public enum FileTypeScope: Int, CaseIterable, Codable {
     case all, folder, document, image, video, audio, code, other
 
     public var title: String {
@@ -102,20 +102,29 @@ public struct FileTypeCounts {
     }
 }
 
-public enum FileDateBasis: String, Equatable {
+public enum FileDateBasis: String, Codable {
     case modified, created
     public var title: String { self == .modified ? "修改时间" : "创建时间" }
 }
 
-public struct FileDateFilter: Equatable {
+public struct FileDateFilter: Equatable, Codable {
     public let basis: FileDateBasis
     public let start: Date
     public let end: Date
     public let phrase: String
-    public init(basis: FileDateBasis, start: Date, end: Date, phrase: String) {
-        self.basis = basis; self.start = start; self.end = end; self.phrase = phrase
+    private let recentDays: Int?
+    public init(basis: FileDateBasis, start: Date, end: Date, phrase: String, recentDays: Int? = nil) {
+        self.basis = basis; self.start = start; self.end = end; self.phrase = phrase; self.recentDays = recentDays
     }
     public var title: String { "\(basis.title)：\(phrase)" }
+
+    public func resolved(on date: Date = Date(), calendar: Calendar = .current) -> Self {
+        guard let recentDays, recentDays > 0 else { return self }
+        let today = calendar.startOfDay(for: date)
+        guard let start = calendar.date(byAdding: .day, value: 1 - recentDays, to: today),
+              let end = calendar.date(byAdding: .day, value: 1, to: today) else { return self }
+        return .init(basis: basis, start: start, end: end, phrase: phrase, recentDays: recentDays)
+    }
 
     public func contains(_ entry: FileEntry) -> Bool {
         let value = basis == .modified ? entry.modified : entry.created
@@ -123,7 +132,7 @@ public struct FileDateFilter: Equatable {
     }
 }
 
-public struct FileSearchFilters: Equatable {
+public struct FileSearchFilters: Equatable, Codable {
     public var date: FileDateFilter?
     public var minimumBytes: Int64?
     public var maximumBytes: Int64?

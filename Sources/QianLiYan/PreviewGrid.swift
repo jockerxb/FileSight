@@ -35,17 +35,6 @@ final class PreviewGrid: NSCollectionView {
         layout.invalidateLayout()
     }
 
-    override func keyDown(with event: NSEvent) {
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if modifiers.isEmpty {
-            switch event.charactersIgnoringModifiers {
-            case "\r", "\u{3}": onOpen?(); return
-            default: break
-            }
-        }
-        super.keyDown(with: event)
-    }
-
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         super.mouseDown(with: event)
