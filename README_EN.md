@@ -26,7 +26,7 @@ Press `⌘↑` to find local files or launch apps. Change the shortcut in Settin
 
 ## Install
 
-![Illustrated setup for FileSight. Unzip FileSight.zip and move 千里眼.app to Applications. If Apple cannot verify the app, check the download before choosing Open Anyway in Privacy & Security. Then choose search folders and set your shortcut.](docs/images/filesight-install-en.png)
+![Illustrated setup for FileSight. Unzip FileSight.zip and move 千里眼.app to Applications. If Apple cannot verify the app, check the download before choosing Open Anyway in Privacy & Security. Then choose search folders, set your shortcut, and build the index.](docs/images/filesight-install-en.png)
 
 If Apple cannot verify the app on first launch, check the [download checksum](https://github.com/jockerxb/FileSight/releases/download/v2.3.2/SHA256SUMS) and follow [Apple’s instructions](https://support.apple.com/en-us/102445).
 

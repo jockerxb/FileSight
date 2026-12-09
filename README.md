@@ -26,7 +26,7 @@
 
 ## 安装
 
-![千里眼安装图示：解压 FileSight.zip 并将千里眼.app 拖入应用程序。若提示无法验证，先核对安装包，再在隐私与安全性中选择仍要打开。打开后按引导授权目录、设置快捷键并开始搜索。](docs/images/filesight-install-zh.png)
+![千里眼安装图示：解压 FileSight.zip 并将千里眼.app 拖入应用程序。若提示无法验证，先核对安装包，再在隐私与安全性中选择仍要打开。打开后按引导选择搜索目录、设置快捷键并建立索引。](docs/images/filesight-install-zh.png)
 
 首次打开如遇「Apple 无法验证」，请先核对[安装包校验值](https://github.com/jockerxb/FileSight/releases/download/v2.3.2/SHA256SUMS)，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
