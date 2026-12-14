@@ -1,5 +1,6 @@
 import AppKit
 import QuickLookThumbnailing
+import SearchCore
 
 final class PreviewGrid: NSCollectionView {
     static let columns = 4
@@ -54,6 +55,16 @@ final class PreviewCard: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("PreviewCard")
     private let thumbnail = NSImageView()
     private let caption = NSTextField(labelWithString: "")
+    private static let checks = DispatchQueue(label: "filesight.thumbnail-checks", qos: .userInitiated)
+    private static let active = NSHashTable<PreviewCard>.weakObjects()
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
+    private var validation: DispatchWorkItem?
+    private var generation = 0
     private var thumbnailRequest: QLThumbnailGenerator.Request?
 
     override func loadView() {
@@ -89,30 +100,75 @@ final class PreviewCard: NSCollectionViewItem {
     override func prepareForReuse() {
         super.prepareForReuse()
         cancelThumbnail()
+        Self.active.remove(self)
+        thumbnail.image = nil
     }
 
     deinit { cancelThumbnail() }
 
+    static func clearThumbnails() {
+        for card in active.allObjects {
+            card.cancelThumbnail()
+            card.thumbnail.image = nil
+        }
+        active.removeAllObjects()
+        cache.removeAllObjects()
+    }
+
     private func cancelThumbnail() {
+        generation &+= 1
+        validation?.cancel()
+        validation = nil
         if let thumbnailRequest { QLThumbnailGenerator.shared.cancel(thumbnailRequest) }
         thumbnailRequest = nil
     }
 
-    func show(name: String, path: String, icon: NSImage?, mediaURL: URL?) {
+    func show(name: String, path: String, icon: NSImage?, mediaRoots: [String] = []) {
         cancelThumbnail()
         caption.stringValue = name
         view.toolTip = path
         thumbnail.image = icon
-        guard let mediaURL else { return }
-        let request = QLThumbnailGenerator.Request(fileAt: mediaURL, size: NSSize(width: 158, height: 90),
-                                                   scale: view.window?.backingScaleFactor ?? 2,
-                                                   representationTypes: .thumbnail)
+        guard !mediaRoots.isEmpty else {
+            Self.active.remove(self)
+            return
+        }
+        Self.active.add(self)
+        let current = generation
+        let scale = view.window?.backingScaleFactor ?? 2
+        let work = DispatchWorkItem { [weak self] in
+            // Validate the current file even on cache hits. A path can be
+            // replaced, become cloud-only or lose its grant between searches.
+            guard let file = LocalFiles.authorizedFile(at: path, roots: mediaRoots) else { return }
+            let info = file.metadata
+            let stamp = info.st_ctimespec
+            let key = "\(scale):\(info.st_dev):\(info.st_ino):\(stamp.tv_sec):\(stamp.tv_nsec):\(info.st_size):\(path)"
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == current else { return }
+                self.validation = nil
+                self.loadThumbnail(url: file.url, scale: scale, key: key as NSString)
+            }
+        }
+        validation = work
+        Self.checks.async(execute: work)
+    }
+
+    private func loadThumbnail(url: URL, scale: CGFloat, key: NSString) {
+        if let image = Self.cache.object(forKey: key) {
+            thumbnail.image = image
+            return
+        }
+        let request = QLThumbnailGenerator.Request(fileAt: url, size: NSSize(width: 158, height: 90),
+                                                   scale: scale, representationTypes: .thumbnail)
         thumbnailRequest = request
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] representation, _ in
             DispatchQueue.main.async {
                 guard let self, self.thumbnailRequest === request else { return }
                 self.thumbnailRequest = nil
-                if let representation { self.thumbnail.image = representation.nsImage }
+                guard let representation else { return }
+                let image = representation.nsImage
+                let bitmap = representation.cgImage
+                Self.cache.setObject(image, forKey: key, cost: bitmap.bytesPerRow * bitmap.height)
+                self.thumbnail.image = image
             }
         }
     }

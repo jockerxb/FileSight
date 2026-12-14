@@ -20,6 +20,7 @@ enum LauncherTheme: Int, CaseIterable {
 
 final class LauncherDropdown: NSButton {
     private let choices = NSMenu()
+    private var choiceCount = 0
     private(set) var indexOfSelectedItem = 0
     var onSelection: (() -> Void)?
 
@@ -40,11 +41,19 @@ final class LauncherDropdown: NSButton {
 
     func replaceItems(_ titles: [String], selected: Int = 0) {
         choices.removeAllItems()
+        choiceCount = titles.count
         for (index, title) in titles.enumerated() {
             let item = choices.addItem(withTitle: title, action: #selector(choose(_:)), keyEquivalent: "")
             item.target = self; item.tag = index
         }
         selectItem(at: selected)
+    }
+
+    func setSupplementaryItems(_ items: [NSMenuItem]) {
+        while choices.numberOfItems > choiceCount { choices.removeItem(at: choiceCount) }
+        guard !items.isEmpty else { return }
+        choices.addItem(.separator())
+        for item in items { choices.addItem(item) }
     }
 
     func selectItem(at index: Int) {
@@ -149,9 +158,53 @@ final class FileTypePicker: NSStackView {
         }
 
         private let underline = Underline()
+        private var regularWidth: CGFloat = 0
+        private(set) var largeWidth: CGFloat = 0
+        private var largeNumberWidth: CGFloat = 0
+        private var large = false
+        private let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        private var name = ""
+        private var number = ""
+
+        func configure(_ scope: FileTypeScope) {
+            name = L10n.text(scope.title)
+            number = " " + L10n.number(999)
+            renderTitle()
+            regularWidth = ceil(super.intrinsicContentSize.width)
+            number = " " + L10n.number(scope == .all ? 99_999 : 9_999)
+            renderTitle()
+            largeWidth = ceil(super.intrinsicContentSize.width)
+            largeNumberWidth = (number as NSString).size(withAttributes: [.font: countFont]).width
+            number = ""
+            renderTitle()
+        }
+
+        func setCount(_ count: Int?, large: Bool) {
+            let next = count.map { " " + L10n.number($0) } ?? ""
+            guard number != next || self.large != large else { return }
+            self.large = large
+            number = next
+            renderTitle()
+        }
+
+        private func renderTitle() {
+            let label = NSMutableAttributedString(string: name, attributes: [.font: font ?? NSFont.systemFont(ofSize: 13)])
+            var attributes: [NSAttributedString.Key: Any] = [.font: countFont]
+            // An unusually large folder must not move the remaining hit targets.
+            if large {
+                let width = (number as NSString).size(withAttributes: attributes).width
+                if width > largeNumberWidth { attributes[.expansion] = log(largeNumberWidth / width) }
+            }
+            label.append(NSAttributedString(string: number, attributes: attributes))
+            label.addAttribute(.foregroundColor, value: contentTintColor ?? .secondaryLabelColor,
+                               range: NSRange(location: 0, length: label.length))
+            attributedTitle = label
+            setAccessibilityLabel(label.string)
+            invalidateIntrinsicContentSize()
+        }
 
         override var intrinsicContentSize: NSSize {
-            NSSize(width: super.intrinsicContentSize.width + 8, height: 28)
+            NSSize(width: large ? largeWidth : regularWidth, height: 28)
         }
 
         func update(selected: Bool, tint: NSColor) {
@@ -170,10 +223,18 @@ final class FileTypePicker: NSStackView {
             underline.layer?.backgroundColor = tint.cgColor
             underline.isHidden = !selected
             contentTintColor = selected ? tint : .secondaryLabelColor
+            renderTitle()
         }
     }
 
     private var segments: [Segment] = []
+    private var counts: FileTypeCounts?
+    private(set) var usesLargeCounts = false
+    // Measured before the initial layout, with Other and the longest counts visible.
+    var maximumWidth: CGFloat {
+        segments.reduce(edgeInsets.left + edgeInsets.right) { $0 + $1.largeWidth }
+            + spacing * CGFloat(segments.count - 1)
+    }
     private var selection: Set<FileTypeScope> = [.all]
     private var theme: LauncherTheme = .light
     var onSelection: ((FileTypeScope) -> Void)?
@@ -193,6 +254,7 @@ final class FileTypePicker: NSStackView {
             button.tag = type.rawValue
             button.isBordered = false
             button.font = .monospacedDigitSystemFont(ofSize: L10n.language == .english ? 12 : 13, weight: .regular)
+            button.configure(type)
             button.setAccessibilityRole(.radioButton)
             button.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
             button.heightAnchor.constraint(equalToConstant: 28).isActive = true
@@ -213,11 +275,19 @@ final class FileTypePicker: NSStackView {
         updateSelection()
     }
 
-    func setLabel(_ title: String, for type: FileTypeScope) {
-        let segment = segments[type.rawValue]
-        guard segment.title != title else { return }
-        segment.title = title
-        segment.setAccessibilityLabel(title)
+    func setCounts(_ next: FileTypeCounts?, reset: Bool = false) {
+        counts = next
+        // A nil count can just mean the index is refreshing. Only end a layout
+        // session on an explicit reset, never on a transient loading state.
+        usesLargeCounts = (!reset && usesLargeCounts) || (next?.count(for: .all) ?? 0) >= 1_000
+        for type in FileTypeScope.allCases {
+            segments[type.rawValue].setCount(next?.count(for: type), large: usesLargeCounts)
+        }
+    }
+
+    func resetLayout() {
+        // Reopening preserves the query. Keep enough room for any retained results.
+        setCounts(counts, reset: true)
     }
 
     func showOther(_ visible: Bool) { segments[FileTypeScope.other.rawValue].isHidden = !visible }
@@ -367,10 +437,47 @@ final class SearchPanel: NSPanel {
 }
 
 final class ResultRow: NSTableRowView {
+    // Our selection fill stays the same when Quick Look becomes key.
+    // Match the foreground to that fill instead of AppKit's focus state.
+    override var interiorBackgroundStyle: NSView.BackgroundStyle {
+        guard isSelected else { return .normal }
+        return effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .emphasized : .normal
+    }
+
     override func drawSelection(in dirtyRect: NSRect) {
         guard isSelected else { return }
         NSColor.controlAccentColor.withAlphaComponent(0.23).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 2), xRadius: 9, yRadius: 9).fill()
+    }
+}
+
+enum ResultIcon {
+    // Reuse the search categories. Resolving file icons on disk would slow down scrolling.
+    private static let symbols: [String: String] = {
+        var names: [String: String] = [:]
+        for kind in FileTypeScope.document.indexedKinds ?? [] { names[kind] = "doc.plaintext" }
+        for kind in FileTypeScope.code.indexedKinds ?? [] { names[kind] = "chevron.left.forwardslash.chevron.right" }
+        for kind in ["zip", "rar", "7z", "gz", "tar", "bz2", "xz"] { names[kind] = "doc.zipper" }
+        for category in FileCategory.allCases {
+            let symbol: String = switch category {
+            case .pdf: "doc.richtext"
+            case .word: "doc.text"
+            case .spreadsheet: "tablecells"
+            case .presentation: "rectangle.on.rectangle"
+            case .image: "photo"
+            case .video: "film"
+            case .audio: "waveform"
+            case .folder: "folder"
+            }
+            for kind in category.indexedKinds { names[kind] = symbol }
+        }
+        return names
+    }()
+
+    static func image(for kind: String, description: String? = nil) -> NSImage? {
+        let name = symbols[kind.lowercased()] ?? "doc"
+        return NSImage(systemSymbolName: name, accessibilityDescription: description)
+            ?? NSImage(systemSymbolName: "doc", accessibilityDescription: description)
     }
 }
 
@@ -422,7 +529,7 @@ final class ResultCell: NSTableCellView {
         location.stringValue = parent == home ? "~" : parent.hasPrefix(home + "/") ? "~" + parent.dropFirst(home.count) : parent
         kind.stringValue = entry.kind == "文件夹" && L10n.language == .english ? "Folder" : entry.kind.uppercased()
         detail.stringValue = date
-        glyph.image = NSImage(systemSymbolName: entry.kind == "文件夹" ? "folder" : "doc.text", accessibilityDescription: kind.stringValue)
+        glyph.image = ResultIcon.image(for: entry.kind, description: kind.stringValue)
         toolTip = entry.path
         filename.setAccessibilityLabel(entry.name)
         location.setAccessibilityLabel(entry.path)

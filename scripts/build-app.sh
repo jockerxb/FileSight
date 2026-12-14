@@ -11,6 +11,7 @@ export CLANG_MODULE_CACHE_PATH="$PWD/.build/clang-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 swift build --disable-sandbox --cache-path .build/cache -c release --product QianLiYan
 swift build --disable-sandbox --cache-path .build/cache -c release --product ScanWorker
+swift build --disable-sandbox --cache-path .build/cache -c release --product ReleaseCheck
 mkdir -p "$PWD/dist"
 staging=$(mktemp -d "$PWD/.build/filesight-package.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
@@ -94,6 +95,25 @@ $icon_name_key
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
+service="$app/Contents/XPCServices/ReleaseCheck.xpc"
+mkdir -p "$service/Contents/MacOS"
+cp .build/release/ReleaseCheck "$service/Contents/MacOS/ReleaseCheck"
+app_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
+cat > "$service/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>ReleaseCheck</string>
+<key>CFBundleIdentifier</key><string>$app_id.ReleaseCheck</string>
+<key>CFBundleName</key><string>ReleaseCheck</string>
+<key>CFBundlePackageType</key><string>XPC!</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$build_number</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>XPCService</key><dict><key>ServiceType</key><string>Application</string></dict>
+</dict></plist>
+PLIST
+codesign --force "${signature[@]}" --entitlements Security/ReleaseCheck.entitlements "$service"
 codesign --force "${signature[@]}" --entitlements Security/Worker.entitlements "$app/Contents/MacOS/ScanWorker"
 codesign --force "${signature[@]}" --entitlements Security/App.entitlements "$app"
 python3 scripts/verify-entitlements.py "$app"

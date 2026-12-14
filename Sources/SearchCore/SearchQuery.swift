@@ -50,7 +50,7 @@ public enum FileTypeScope: Int, CaseIterable, Codable {
         }
     }
 
-    var indexedKinds: Set<String>? {
+    package var indexedKinds: Set<String>? {
         switch self {
         case .all, .other: nil
         case .folder: FileCategory.folder.indexedKinds
@@ -160,7 +160,7 @@ public struct ParsedSearchQuery {
     public let folder: String?
     public let withoutFolder: String
     public let filters: FileSearchFilters
-    public let exactDirectories: [String]
+    public private(set) var exactDirectories: [String]
     let excludedFolders: [String]
 
     public var hasFilters: Bool { !categories.isEmpty || typeScope != .all || date != nil || folder != nil || !filters.isEmpty || !exactDirectories.isEmpty }
@@ -194,6 +194,14 @@ public struct ParsedSearchQuery {
             return !normalized.isEmpty && seen.insert(normalized).inserted
         }
     }
+    /// Apply the toolbar root only to file results. App lookup ignores this scope.
+    public func withinRoot(_ path: String?) -> Self {
+        guard let path else { return self }
+        var scoped = self
+        scoped.exactDirectories.insert(path, at: 0)
+        return scoped
+    }
+
     public var categoryTitle: String {
         FileCategory.allCases.filter(categories.contains).map(\.title).joined(separator: "、")
     }
@@ -211,6 +219,8 @@ public struct ParsedSearchQuery {
         var dateFilter: FileDateFilter?
         var filename: [String] = []
         let calendar = original
+        var filters = filters
+        filters.date = filters.date?.resolved(on: now, calendar: calendar)
 
         for (index, token) in tokens.enumerated() {
             if let category = category(for: token) {
@@ -297,6 +307,10 @@ public struct ParsedSearchQuery {
         }
     }
 
+    private static let relativePeriod = try! NSRegularExpression(pattern: #"^最近(\d+)(天|周|个月|月|年)$"#)
+    private static let chineseMonth = try! NSRegularExpression(pattern: #"^(\d{4})年(\d{1,2})月$"#)
+    private static let numericMonth = try! NSRegularExpression(pattern: #"^(\d{4})-(\d{1,2})$"#)
+
     private static func date(for raw: String, now: Date, calendar: Calendar) -> FileDateFilter? {
         var token = raw
         var basis = FileDateBasis.modified
@@ -325,7 +339,7 @@ public struct ParsedSearchQuery {
         default: break
         }
 
-        if let match = captures(#"^最近(\d+)(天|周|个月|月|年)$"#, in: token), let amount = Int(match[0]), amount > 0, amount <= 999 {
+        if let match = captures(relativePeriod, in: token), let amount = Int(match[0]), amount > 0, amount <= 999 {
             let unit: Calendar.Component
             let count: Int
             switch match[1] {
@@ -337,10 +351,10 @@ public struct ParsedSearchQuery {
             guard let start = calendar.date(byAdding: unit, value: -count, to: now) else { return nil }
             return result(DateInterval(start: start, end: now.addingTimeInterval(0.001)))
         }
-        if let match = captures(#"^(\d{4})年(\d{1,2})月$"#, in: token), let year = Int(match[0]), let month = Int(match[1]) {
+        if let match = captures(chineseMonth, in: token), let year = Int(match[0]), let month = Int(match[1]) {
             return monthInterval(year: year, month: month, basis: basis, phrase: token, calendar: calendar)
         }
-        if let match = captures(#"^(\d{4})-(\d{1,2})$"#, in: token), let year = Int(match[0]), let month = Int(match[1]) {
+        if let match = captures(numericMonth, in: token), let year = Int(match[0]), let month = Int(match[1]) {
             return monthInterval(year: year, month: month, basis: basis, phrase: token, calendar: calendar)
         }
         return nil
@@ -352,22 +366,20 @@ public struct ParsedSearchQuery {
         return FileDateFilter(basis: basis, start: start, end: end, phrase: phrase)
     }
 
+    private static let leadingDate = try! NSRegularExpression(
+        pattern: #"^(?:(?:创建|修改)(?:于|时间[:：]))?(?:今天|昨天|本周|本月|今年|最近\d+(?:天|周|个月|月|年)|\d{4}年\d{1,2}月|\d{4}-\d{1,2}(?!\d))"#
+    )
+
     private static func insertDateBoundary(in raw: String) -> String {
-        guard !raw.isEmpty else { return raw }
-        let phrase = #"(?:今天|昨天|本周|本月|今年|最近\d+(?:天|周|个月|月|年)|\d{4}年\d{1,2}月|\d{4}-\d{1,2})"#
-        let prefixes = ["", "创建于", "修改于", "创建时间:", "创建时间：", "修改时间:", "修改时间："]
-        for prefix in prefixes {
-            let expression = try! NSRegularExpression(pattern: "^(\(NSRegularExpression.escapedPattern(for: prefix))\(phrase))(?=\\S)")
-            let range = NSRange(raw.startIndex..., in: raw)
-            if let match = expression.firstMatch(in: raw, range: range), let swiftRange = Range(match.range(at: 1), in: raw), swiftRange.upperBound < raw.endIndex {
-                return String(raw[..<swiftRange.upperBound]) + " " + String(raw[swiftRange.upperBound...])
-            }
-        }
-        return raw
+        // Check spacing after matching so the regex cannot shorten "12" to "1"
+        // to satisfy a non-whitespace lookahead at the end of a month.
+        guard let match = leadingDate.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+              let range = Range(match.range, in: raw),
+              range.upperBound < raw.endIndex, !raw[range.upperBound].isWhitespace else { return raw }
+        return String(raw[..<range.upperBound]) + " " + String(raw[range.upperBound...])
     }
 
-    private static func captures(_ pattern: String, in text: String) -> [String]? {
-        let expression = try! NSRegularExpression(pattern: pattern)
+    private static func captures(_ expression: NSRegularExpression, in text: String) -> [String]? {
         let range = NSRange(text.startIndex..., in: text)
         guard let match = expression.firstMatch(in: text, range: range), match.range == range else { return nil }
         return (1..<match.numberOfRanges).compactMap { index in

@@ -36,12 +36,49 @@ try require(QuickSearch.search(chunks: [[entry("Report-2.pdf", 1), entry("report
 try require(QuickSearch.search(chunks: [[entry("RÉSUMÉ.txt", 1, "txt")]], query: "résumé", order: .relevance, ascending: true, limit: 100)!.total == 1, "UTF-8 优化破坏了 Unicode 规范化")
 
 let chinese = [entry("微信支付接入.pdf", 100), entry("合同草稿.docx", 200, "docx")]
+for query in ["微信 zhifu", "wx 支付", "weixin .pd"] {
+    let result = QuickSearch.search(chunks: [chinese], query: query, order: .relevance, ascending: true, limit: 10)
+    try require(result?.rows == [chinese[0]], "中文和拼音混合匹配漏掉文件：\(query)")
+}
 try require(QuickSearch.search(chunks: [chinese], query: "weixin", order: .relevance, ascending: true, limit: 100)!.rows.map(\.name) == ["微信支付接入.pdf"], "完整拼音未命中文件")
 try require(QuickSearch.search(chunks: [chinese], query: "wxzf", order: .relevance, ascending: true, limit: 100)!.rows.map(\.name) == ["微信支付接入.pdf"], "拼音首字母未命中文件")
 try require(QuickSearch.search(chunks: [chinese], query: "hetong", order: .relevance, ascending: true, limit: 100)!.rows.map(\.name) == ["合同草稿.docx"], "另一组拼音未命中文件")
 
 var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(secondsFromGMT: 0)!
 let now = utc.date(from: DateComponents(year: 2026, month: 11, day: 7, hour: 12))!
+let tomorrow = utc.date(byAdding: .day, value: 1, to: now)!
+for days in [7, 30] {
+    var filters = FileSearchFilters()
+    filters.date = FileDateFilter(basis: .modified, start: now, end: now, phrase: "最近\(days)天",
+                                  recentDays: days).resolved(on: now, calendar: utc)
+    let query = ParsedSearchQuery.parse("发票", now: tomorrow, calendar: utc, filters: filters)
+    let expired = FileEntry(path: "/fixture/发票旧.pdf", modified: filters.date!.start, created: now, kind: "pdf")
+    let fresh = FileEntry(path: "/fixture/发票新.pdf", modified: tomorrow, created: now, kind: "pdf")
+    try require(query.matches(fresh) && !query.matches(expired), "跨天应滚动更新最近 \(days) 天")
+    filters.date = FileDateFilter(basis: .modified, start: now, end: tomorrow, phrase: "自定义")
+    try require(ParsedSearchQuery.parse("", now: tomorrow, calendar: utc, filters: filters).filters == filters,
+                "自定义日期不应随跨天改变")
+}
+for month in 1...12 {
+    let start = utc.date(from: DateComponents(year: 2026, month: month, day: 1))!
+    let end = utc.date(byAdding: .month, value: 1, to: start)!
+    let padded = String(format: "2026-%02d", month)
+    for phrase in [padded, "2026-\(month)", "2026年\(month)月"] {
+        for suffix in ["", " 发票", "发票"] {
+            let query = ParsedSearchQuery.parse(phrase + suffix, calendar: utc)
+            try require(query.date?.start == start && query.date?.end == end &&
+                        query.text == (suffix.isEmpty ? "" : "发票"),
+                        "月份或关键词解析错误：\(phrase + suffix)")
+        }
+    }
+}
+let december = ParsedSearchQuery.parse("创建时间：2026-12发票 pdf@财务", calendar: utc)
+try require(december.date?.basis == .created && december.date?.phrase == "2026-12" &&
+            december.withoutDate == "发票 pdf@财务", "移除月份时应保留关键词、类型和目录")
+for value in ["2026-00", "2026-13", "2026-123"] {
+    let query = ParsedSearchQuery.parse(value, calendar: utc)
+    try require(query.date == nil && query.text == value, "无效月份应保留为原始关键词：\(value)")
+}
 let recent = FileEntry(path: "/fixture/发票-本月.pdf", modified: utc.date(from: DateComponents(year: 2026, month: 10, day: 20))!,
                        created: utc.date(from: DateComponents(year: 2026, month: 9, day: 1))!, kind: "pdf")
 let old = FileEntry(path: "/fixture/发票-去年.pdf", modified: utc.date(from: DateComponents(year: 2025, month: 8, day: 1))!,

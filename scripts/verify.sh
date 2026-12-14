@@ -8,3 +8,4 @@ swift run --disable-sandbox --cache-path .build/cache SearchVerification
 swift run --disable-sandbox --cache-path .build/cache -c release QuickSearchVerification
 swift build --disable-sandbox --cache-path .build/cache -c release --product ScanWorker
 swift run --disable-sandbox --cache-path .build/cache -c release DatabaseVerification
+swift run --disable-sandbox --cache-path .build/cache UpdateVerification

@@ -25,12 +25,12 @@ public enum ApplicationSearch {
         let needles = queries.map { FileEntry.normalize($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
             .filter { !$0.isEmpty }
         guard !needles.isEmpty else { return [] }
+        let tokens = needles.map { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
 
         return entries.compactMap { entry -> (ApplicationSearchEntry, Int, Int)? in
             var best: (rank: Int, queryIndex: Int)?
             for (queryIndex, needle) in needles.enumerated() {
-                let words = needle.split(whereSeparator: \.isWhitespace).map(String.init)
-                guard words.allSatisfy({ entry.searchableText.contains($0) }) else { continue }
+                guard tokens[queryIndex].allSatisfy({ entry.searchableText.contains($0) }) else { continue }
                 let rank: Int
                 if entry.searchableAliases.contains(needle) { rank = 0 }
                 else if entry.searchableAliases.contains(where: { $0.hasPrefix(needle) }) { rank = 1 }
