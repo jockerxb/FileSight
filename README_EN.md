@@ -15,24 +15,35 @@
 
 # FileSight · 千里眼
 
-Press `⌘↑` to find local files or launch apps. Change the shortcut in Settings.
+Press `⌘↑` to find files or launch apps on your Mac. Search works offline and supports filenames, Pinyin, and initials. The interface is available in English and Simplified Chinese.
 
-## Features
+## Try a search
 
-- **Name search** supports Chinese, English, Pinyin, initials, and multiple keywords.
-- **Filters** narrow results by kind, date, size, or extension. Try `invoice@finance` to find invoices in folders with “finance” in the name.
-- **Quick Look** works in list and grid views. Press Space to preview, or configure Return to open the file or reveal it in Finder.
-- **Saved searches** restore keywords, folders, filters, and sorting from the bookmark menu.
+| Type | What you'll find |
+| --- | --- |
+| `invoice pdf` | PDFs with “invoice” in the filename |
+| `invoice@finance` | Files with “invoice” in the name under folders such as “Finance team” |
+| `wxzf` | Chinese filenames such as “微信支付接入.pdf” by their Pinyin initials |
+
+Looking for invoices every week? Search for `invoice pdf` and apply **Last 7 days** under **Filters**. Click the bookmark and choose **Save current search…**. Each time you run it, FileSight restores your folder, filters, and sort order and recalculates the date range.
+
+## Work with results
+
+- **Narrow the list.** Select a category or filter by date, size, and extension.
+- **Preview a file.** In list or grid view, hover over a file and press Space to preview it on the right. Press Space again to close it.
+- **Reveal or open.** By default, Return reveals the file in Finder and Shift-Return opens it. Swap these actions or change the search and preview shortcuts in **Settings → General**.
 
 ## Install
 
+Unzip `FileSight.zip`, move `千里眼.app` to Applications, then open it. If you only want to launch apps, choose **Allow access later**.
+
 ![Illustrated setup for FileSight. Unzip FileSight.zip and move 千里眼.app to Applications. If Apple cannot verify the app, check the download before choosing Open Anyway in Privacy & Security. Then choose search folders, set your shortcut, and build the index.](docs/images/filesight-install-en.png)
 
-If Apple cannot verify the app on first launch, check the [download checksum](https://github.com/jockerxb/FileSight/releases/download/v2.3.2/SHA256SUMS) and follow [Apple’s instructions](https://support.apple.com/en-us/102445).
+This preview hasn't been notarized by Apple. If macOS can't verify the app on first launch, check the [download checksum](https://github.com/jockerxb/FileSight/releases/download/v2.3.2/SHA256SUMS) and follow [Apple’s instructions](https://support.apple.com/en-us/102445).
 
 ## Privacy
 
-File search indexes metadata from authorized folders. The index and explicitly saved searches stay on this Mac. Routine queries leave no search history. [Privacy details (中文)](PRIVACY.md)
+FileSight uses read-only access to the folders you choose. It indexes filenames, paths, sizes, and dates without searching document contents. The index and saved searches stay on your Mac. Other queries leave no search history. [Privacy details (中文)](PRIVACY.md)
 
 <details>
 <summary>Build from source and verify</summary>
