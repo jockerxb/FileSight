@@ -239,13 +239,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         clearDirectoryAuthorization.isBordered = false
         clearDirectoryAuthorization.font = .systemFont(ofSize: 12, weight: .medium)
         clearDirectoryAuthorization.contentTintColor = .secondaryLabelColor
-        let gitHub = NSButton(title: L10n.text("GitHub 主页"), target: self, action: #selector(openGitHub))
-        gitHub.isBordered = false
-        gitHub.contentTintColor = .linkColor
-        gitHub.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
-        gitHub.imagePosition = .imageTrailing
-        gitHub.imageHugsTitle = true
+        let gitHub = projectLink("GitHub 主页", action: #selector(openGitHub))
 
         updateButton.target = self
         updateButton.action = #selector(checkForUpdates)
@@ -295,11 +289,12 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             ])
         ]
         let sidebar = makeSidebar()
+        let guide = projectLink("使用指南", action: #selector(openUserGuide))
         let pageHost = NSView()
         let separator = NSBox()
         separator.boxType = .separator
         let content = window.contentView!
-        for view in [sidebar, separator, pageHost] {
+        for view in [sidebar, guide, separator, pageHost] {
             content.addSubview(view)
             view.translatesAutoresizingMaskIntoConstraints = false
         }
@@ -307,6 +302,10 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
             sidebar.topAnchor.constraint(equalTo: content.topAnchor, constant: 17),
             sidebar.widthAnchor.constraint(equalToConstant: 121),
+            guide.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
+            guide.trailingAnchor.constraint(lessThanOrEqualTo: sidebar.trailingAnchor),
+            guide.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -13),
+            guide.heightAnchor.constraint(equalToConstant: 32),
             separator.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 12),
             separator.topAnchor.constraint(equalTo: content.topAnchor),
             separator.bottomAnchor.constraint(equalTo: content.bottomAnchor),
@@ -331,6 +330,17 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         window.center()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func projectLink(_ title: String, action: Selector) -> NSButton {
+        let button = NSButton(title: L10n.text(title), target: self, action: action)
+        button.isBordered = false
+        button.contentTintColor = .linkColor
+        button.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+        button.imagePosition = .imageTrailing
+        button.imageHugsTitle = true
+        return button
+    }
 
     private func makeSidebar() -> NSStackView {
         pageButtons = Page.allCases.map { page in
@@ -694,6 +704,11 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     @objc private func clearAuthorization() { onClearDirectoryAuthorization?() }
     @objc private func openGitHub() {
         openProjectPage("https://github.com/jockerxb/FileSight")
+    }
+
+    @objc private func openUserGuide() {
+        let language = L10n.language == .english ? "en" : "zh-CN"
+        openProjectPage("https://github.com/jockerxb/FileSight/blob/main/docs/USER_GUIDE.\(language).md")
     }
 
     private func resetUpdate() {

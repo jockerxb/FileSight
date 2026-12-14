@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>macOS 13 Ventura or later · Apple silicon only (arm64)</strong><br>
-  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.0">v2.4.0 preview</a> · <a href="docs/USER_GUIDE.zh-CN.md">Guide (中文)</a>
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.0">v2.4.0 preview</a> · <a href="docs/USER_GUIDE.en.md">User Guide</a>
 </p>
 
 # FileSight · 千里眼
@@ -67,6 +67,8 @@ zsh scripts/build-app.sh --preview
 zsh scripts/verify.sh
 python3 scripts/verify-privacy.py
 ```
+
+[Build and test notes (中文)](docs/BUILD.zh-CN.md)
 
 </details>
 
