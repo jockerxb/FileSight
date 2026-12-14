@@ -23,7 +23,7 @@ Press `⌘↑` to find files or launch apps on your Mac. Search works offline an
 | --- | --- |
 | `invoice pdf` | PDFs with “invoice” in the filename |
 | `invoice@finance` | Files with “invoice” in the name under folders such as “Finance team” |
-| `wxzf` | Chinese filenames such as “微信支付接入.pdf” by their Pinyin initials |
+| `hyjy` | Chinese filenames such as “会议纪要.pdf” (meeting minutes) by their Pinyin initials |
 
 Looking for invoices every week? Search for `invoice pdf` and apply **Last 7 days** under **Filters**. Click the bookmark and choose **Save current search…**. Each time you run it, FileSight restores your folder, filters, and sort order and recalculates the date range.
 
