@@ -37,17 +37,15 @@ Looking for invoices every week? Search for `invoice pdf` and apply **Last 7 day
 
 ## Install
 
-Unzip `FileSight.zip`, move `千里眼.app` to Applications, then open it. If you only want to launch apps, choose **Allow access later**.
+Unzip `FileSight.zip`, drag `千里眼.app` to Applications, then open it.
 
-This preview hasn't been notarized by Apple. If macOS can't verify the app on first launch, check the [download checksum](https://github.com/jockerxb/FileSight/releases/download/v2.4.0/SHA256SUMS) and follow [Apple’s instructions](https://support.apple.com/en-us/102445). [Illustrated installation guide](docs/images/filesight-install-en.png)
+This preview hasn't been notarized by Apple. If macOS can't verify the app on first launch, check the [download checksum](https://github.com/jockerxb/FileSight/releases/download/v2.4.0/SHA256SUMS) and follow [Apple’s instructions](https://support.apple.com/en-us/102445).
+
+![Install FileSight and follow the three first-run screens to allow folders, set a shortcut, and start searching.](docs/images/filesight-install-en.png)
 
 ### First launch
 
-Choose folders and click **Allow & Continue**. Indexing runs while you set your shortcut. Click **Start searching** to find files already indexed.
-
-| 1. Choose folders | 2. Set your shortcut | 3. Start searching |
-| :---: | :---: | :---: |
-| [![Choose folders](docs/images/filesight-folders-en.png)](docs/images/filesight-folders-en.png) | [![Set your shortcut](docs/images/filesight-shortcut-en.png)](docs/images/filesight-shortcut-en.png) | [![Start searching](docs/images/filesight-ready-en.png)](docs/images/filesight-ready-en.png) |
+[Choose folders](docs/images/filesight-folders-en.png) · [Set your shortcut](docs/images/filesight-shortcut-en.png) · [Start searching](docs/images/filesight-ready-en.png)
 
 In **Settings → Advanced**, click **Check for Updates**. If a new version is available, click **Download Now** to download it in your browser.
 
