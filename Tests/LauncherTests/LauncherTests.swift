@@ -1,8 +1,51 @@
 import AppKit
 import XCTest
+import SearchCore
 @testable import QianLiYan
 
 final class LauncherTests: XCTestCase {
+    func testIconCategoriesAndThumbnailEligibility() {
+        for (kind, icon) in ["DOCX": ResultIcon.document, "odt": .document, "pages": .document,
+                             "csv": .sheet, "xlsx": .sheet, "numbers": .sheet, "key": .slides,
+                             "pptx": .slides, "pdf": .pdf, "zip": .archive, "swift": .code,
+                             "文件夹": .folder, "mp3": .audio, "无扩展名": .generic] {
+            XCTAssertEqual(ResultIcon(kind: kind), icon)
+            XCTAssertFalse(ResultIcon.gridIcon(for: kind).usesThumbnail)
+        }
+        for category in [FileCategory.image, .video] {
+            for kind in category.indexedKinds {
+                let icon = ResultIcon.gridIcon(for: kind)
+                XCTAssertEqual(icon, category == .image ? .image : .video)
+                XCTAssertTrue(icon.usesThumbnail)
+            }
+        }
+    }
+
+    @MainActor
+    func testFileArtworkAcrossListAndGrid() throws {
+        _ = NSApplication.shared
+        for kind in ["文件夹", "pdf", "xlsx", "docx", "pptx", "jpg", "mp4", "mp3", "zip", "swift", "unknown"] {
+            let small = ResultIcon(kind: kind).artwork(size: .list)
+            let large = ResultIcon(kind: kind).artwork(size: .grid)
+            XCTAssertEqual(small.size, NSSize(width: 30, height: 30))
+            XCTAssertEqual(large.size, NSSize(width: 76, height: 76))
+            XCTAssertFalse(large.isTemplate)
+            XCTAssertNotNil(large.tiffRepresentation)
+        }
+        let card = PreviewCard()
+        _ = card.view
+        let sample = FileEntry(path: "/sample.xlsx", modified: .now, created: .now, kind: "xlsx")
+        card.show(.file(sample), roots: [])
+        let icon = try XCTUnwrap(card.view.subviews.compactMap { $0 as? NSImageView }.first)
+        XCTAssertEqual(icon.imageScaling, .scaleProportionallyDown)
+        XCTAssertTrue(icon.image === ResultIcon.sheet.artwork(size: .grid))
+        let photo = FileEntry(path: "/photo.jpg", modified: .now, created: .now, kind: "jpg")
+        card.show(.file(photo), roots: [])
+        XCTAssertTrue(icon.image === ResultIcon.image.artwork(size: .grid))
+        card.prepareForReuse()
+        XCTAssertNil(icon.image)
+    }
+
     @MainActor
     func testRebuildingScopeMenuAfterRevocation() {
         _ = NSApplication.shared

@@ -1,6 +1,5 @@
 import AppKit
 import SearchCore
-import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSWindowDelegate, NSCollectionViewDataSource, NSCollectionViewDelegate {
     let database: IndexDatabase?
@@ -1447,18 +1446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let card = collectionView.makeItem(withIdentifier: PreviewCard.identifier, for: indexPath) as! PreviewCard
-        switch rows[indexPath.item] {
-        case .application(let entry):
-            card.show(name: entry.name, path: entry.path,
-                      icon: NSWorkspace.shared.icon(forFile: entry.path))
-        case .file(let entry):
-            let type = UTType(filenameExtension: entry.kind)
-            let media = type.map { $0.conforms(to: .image) || $0.conforms(to: .movie) || $0.conforms(to: .video) } ?? false
-            let icon = ResultIcon.image(for: entry.kind)?
-                .withSymbolConfiguration(.init(pointSize: 30, weight: .regular))
-            card.show(name: entry.name, path: entry.path, icon: icon,
-                      mediaRoots: media ? roots.map(\.path) : [])
-        }
+        card.show(rows[indexPath.item], roots: roots)
         return card
     }
 

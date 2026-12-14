@@ -468,36 +468,6 @@ final class ResultRow: NSTableRowView {
     }
 }
 
-enum ResultIcon {
-    // Reuse the search categories. Resolving file icons on disk would slow down scrolling.
-    private static let symbols: [String: String] = {
-        var names: [String: String] = [:]
-        for kind in FileTypeScope.document.indexedKinds ?? [] { names[kind] = "doc.plaintext" }
-        for kind in FileTypeScope.code.indexedKinds ?? [] { names[kind] = "chevron.left.forwardslash.chevron.right" }
-        for kind in ["zip", "rar", "7z", "gz", "tar", "bz2", "xz"] { names[kind] = "doc.zipper" }
-        for category in FileCategory.allCases {
-            let symbol: String = switch category {
-            case .pdf: "doc.richtext"
-            case .word: "doc.text"
-            case .spreadsheet: "tablecells"
-            case .presentation: "rectangle.on.rectangle"
-            case .image: "photo"
-            case .video: "film"
-            case .audio: "waveform"
-            case .folder: "folder"
-            }
-            for kind in category.indexedKinds { names[kind] = symbol }
-        }
-        return names
-    }()
-
-    static func image(for kind: String, description: String? = nil) -> NSImage? {
-        let name = symbols[kind.lowercased()] ?? "doc"
-        return NSImage(systemSymbolName: name, accessibilityDescription: description)
-            ?? NSImage(systemSymbolName: "doc", accessibilityDescription: description)
-    }
-}
-
 final class ResultCell: NSTableCellView {
     let glyph = NSImageView()
     let filename = NSTextField(labelWithString: "")
@@ -507,11 +477,7 @@ final class ResultCell: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        glyph.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 24, weight: .regular)
-        glyph.contentTintColor = NSColor(name: nil) { appearance in
-            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return dark ? NSColor(calibratedRed: 0.67, green: 0.67, blue: 0.89, alpha: 1) : LauncherTheme.light.brand
-        }
+        glyph.imageScaling = .scaleProportionallyUpOrDown
         filename.font = .systemFont(ofSize: 15, weight: .medium)
         filename.textColor = .labelColor
         location.font = .systemFont(ofSize: 11)
@@ -546,7 +512,8 @@ final class ResultCell: NSTableCellView {
         location.stringValue = parent == home ? "~" : parent.hasPrefix(home + "/") ? "~" + parent.dropFirst(home.count) : parent
         kind.stringValue = entry.kind == "文件夹" && L10n.language == .english ? "Folder" : entry.kind.uppercased()
         detail.stringValue = date
-        glyph.image = ResultIcon.image(for: entry.kind, description: kind.stringValue)
+        glyph.image = ResultIcon(kind: entry.kind).artwork(size: .list)
+        glyph.setAccessibilityLabel(kind.stringValue)
         toolTip = entry.path
         filename.setAccessibilityLabel(entry.name)
         location.setAccessibilityLabel(entry.path)
@@ -560,7 +527,7 @@ final class ResultCell: NSTableCellView {
         kind.stringValue = "APP"
         detail.stringValue = L10n.text("应用")
         glyph.image = NSWorkspace.shared.icon(forFile: entry.path)
-        glyph.imageScaling = .scaleProportionallyUpOrDown
+        glyph.setAccessibilityLabel(kind.stringValue)
         toolTip = entry.path
         filename.setAccessibilityLabel(entry.name)
         location.setAccessibilityLabel(entry.path)

@@ -71,8 +71,8 @@ final class PreviewCard: NSCollectionViewItem {
         view = NSView()
         view.wantsLayer = true
         view.layer?.cornerRadius = 9
-        thumbnail.imageScaling = .scaleProportionallyUpOrDown
         caption.font = .systemFont(ofSize: 12, weight: .medium)
+        caption.alignment = .center
         caption.lineBreakMode = .byTruncatingMiddle
         for subview in [thumbnail, caption] {
             view.addSubview(subview)
@@ -123,15 +123,31 @@ final class PreviewCard: NSCollectionViewItem {
         thumbnailRequest = nil
     }
 
-    func show(name: String, path: String, icon: NSImage?, mediaRoots: [String] = []) {
+    func show(_ result: LauncherResult, roots: [ScanRoot]) {
         cancelThumbnail()
-        caption.stringValue = name
-        view.toolTip = path
-        thumbnail.image = icon
-        guard !mediaRoots.isEmpty else {
-            Self.active.remove(self)
-            return
+        Self.active.remove(self)
+        view.toolTip = result.path
+        switch result {
+        case .application(let app):
+            caption.stringValue = app.name
+            showPreview(NSWorkspace.shared.icon(forFile: app.path))
+        case .file(let file):
+            caption.stringValue = file.name
+            let icon = ResultIcon.gridIcon(for: file.kind)
+            thumbnail.imageScaling = .scaleProportionallyDown
+            thumbnail.image = icon.artwork(size: .grid)
+            if icon.usesThumbnail && !roots.isEmpty {
+                requestThumbnail(path: file.path, mediaRoots: roots.map(\.path))
+            }
         }
+    }
+
+    private func showPreview(_ image: NSImage) {
+        thumbnail.imageScaling = .scaleProportionallyUpOrDown
+        thumbnail.image = image
+    }
+
+    private func requestThumbnail(path: String, mediaRoots: [String]) {
         Self.active.add(self)
         let current = generation
         let scale = view.window?.backingScaleFactor ?? 2
@@ -154,7 +170,7 @@ final class PreviewCard: NSCollectionViewItem {
 
     private func loadThumbnail(url: URL, scale: CGFloat, key: NSString) {
         if let image = Self.cache.object(forKey: key) {
-            thumbnail.image = image
+            showPreview(image)
             return
         }
         let request = QLThumbnailGenerator.Request(fileAt: url, size: NSSize(width: 158, height: 90),
@@ -168,7 +184,7 @@ final class PreviewCard: NSCollectionViewItem {
                 let image = representation.nsImage
                 let bitmap = representation.cgImage
                 Self.cache.setObject(image, forKey: key, cost: bitmap.bytesPerRow * bitmap.height)
-                self.thumbnail.image = image
+                self.showPreview(image)
             }
         }
     }
