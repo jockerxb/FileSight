@@ -219,6 +219,15 @@ public enum DirectoryScanner {
 
 struct DirectoryJob { let path: String; let root: ScanRoot; let recursive: Bool }
 
+struct DirectoryListing {
+    let job: DirectoryJob
+    var entries: [FileEntry] = []
+    var children: Set<String> = []
+    var identities: [String: DirectoryIdentity] = [:]
+    var errors: [String] = []
+    var failed = false
+}
+
 final class DirectoryJobs {
     private let condition = NSCondition()
     private var pending: [DirectoryJob]
@@ -226,9 +235,9 @@ final class DirectoryJobs {
     private var cursor = 0
     private var active = 0
     init(_ jobs: [DirectoryJob]) { pending = jobs; seen = Set(jobs.map(\.path)) }
-    func next(token: ScanToken) -> DirectoryJob? {
+    func next(token: ScanToken, wait: Bool = true) -> DirectoryJob? {
         condition.lock(); defer { condition.unlock() }
-        while cursor == pending.count && active > 0 && !token.cancelled { _ = condition.wait(until: Date().addingTimeInterval(0.2)) }
+        while wait && cursor == pending.count && active > 0 && !token.cancelled { _ = condition.wait(until: Date().addingTimeInterval(0.2)) }
         guard !token.cancelled, cursor < pending.count else { return nil }
         let job = pending[cursor]; cursor += 1; active += 1
         // Release completed directory paths as the breadth-first queue advances.
@@ -267,6 +276,24 @@ final class ScanWorkerSession {
         child.standardError = FileHandle.nullDevice
         try child.run()
         process = child; input = stdinPipe.fileHandleForWriting; output = stdoutPipe.fileHandleForReading
+    }
+
+    func listing(for job: DirectoryJob) -> DirectoryListing {
+        var result = DirectoryListing(job: job)
+        do {
+            try scan(ScanRequest(path: job.path, root: job.root)) { response in
+                result.entries.append(contentsOf: response.entries)
+                result.children.formUnion(response.directories)
+                result.identities.merge(response.identities ?? [:]) { _, new in new }
+                result.errors.append(contentsOf: response.errors)
+                result.failed = response.failed == true
+            }
+        } catch {
+            result.errors.append("\(job.path)：\(error.localizedDescription)")
+            result.failed = true
+        }
+        if result.failed { return DirectoryListing(job: job, errors: result.errors, failed: true) }
+        return result
     }
 
     func scan(_ request: ScanRequest, receive: (ScanResponse) -> Void) throws {

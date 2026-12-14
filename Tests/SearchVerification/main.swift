@@ -124,6 +124,11 @@ let request = try JSONDecoder().decode(ScanRequest.self, from: JSONSerialization
 ]))
 try fm.moveItem(at: guarded.appendingPathComponent("parent"), to: root.appendingPathComponent("old-parent"))
 try fm.createSymbolicLink(at: guarded.appendingPathComponent("parent"), withDestinationURL: external.deletingLastPathComponent())
+let outsideFile = external.appendingPathComponent("outside-scope.txt").path
+try require(LocalFiles.authorizedFile(at: outsideFile, roots: [external.path]) != nil &&
+            LocalFiles.authorizedFile(at: outsideFile, roots: [guarded.path]) == nil &&
+            LocalFiles.authorizedFile(at: queued.appendingPathComponent("outside-scope.txt").path, roots: [guarded.path]) == nil,
+            "预览和打开必须拒绝越界路径及中间目录符号链接")
 var blocked = false
 try DirectoryScanner.scan(request) { response in
     try require(response.entries.isEmpty, "越界路径被列进索引")

@@ -7,6 +7,11 @@ struct LauncherShortcut: Codable {
     let keyLabel: String
 
     static let defaultShortcut = Self(keyCode: UInt16(kVK_UpArrow), modifiers: UInt32(cmdKey), keyLabel: "↑")
+    static let alternatives = [
+        Self(keyCode: UInt16(kVK_Space), modifiers: UInt32(optionKey), keyLabel: "Space"),
+        Self(keyCode: UInt16(kVK_Space), modifiers: UInt32(controlKey | optionKey), keyLabel: "Space"),
+        Self(keyCode: UInt16(kVK_ANSI_F), modifiers: UInt32(cmdKey | optionKey), keyLabel: "F")
+    ]
     static let defaultPreview = Self(keyCode: UInt16(kVK_Space), modifiers: 0, keyLabel: "Space")
     private static let requiredModifiers = UInt32(controlKey | optionKey | cmdKey)
     private static let supportedModifiers = UInt32(controlKey | optionKey | shiftKey | cmdKey)
@@ -91,6 +96,17 @@ final class LauncherHotKey {
             else { DispatchQueue.main.async { [weak owner] in owner?.action?(eventTime) } }
             return noErr
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
+    }
+
+    // Probe separately so suggestions never replace the user's active binding.
+    // Registration on click is still authoritative if another app claims it.
+    static func isAvailable(_ shortcut: LauncherShortcut) -> Bool {
+        var probe: EventHotKeyRef?
+        let result = RegisterEventHotKey(UInt32(shortcut.keyCode), shortcut.modifiers,
+            EventHotKeyID(signature: 0x514C5953, id: 2), GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &probe)
+        guard result == noErr, let probe else { return false }
+        UnregisterEventHotKey(probe)
+        return true
     }
 
     func register(_ shortcut: LauncherShortcut) -> Bool {

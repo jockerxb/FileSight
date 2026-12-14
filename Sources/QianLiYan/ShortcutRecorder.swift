@@ -3,6 +3,7 @@ import AppKit
 /// Records only while this control has focus; never monitors system-wide input.
 final class ShortcutRecorder: NSButton {
     var shortcut: LauncherShortcut? { didSet { if !recording { showCurrent() } } }
+    var unavailable: LauncherShortcut? { didSet { if !recording { showCurrent() } } }
     var onCommit: ((LauncherShortcut) -> Bool)?
     var onRecording: ((Bool) -> Void)?
     private let row: ShortcutRecorderRow?
@@ -31,8 +32,7 @@ final class ShortcutRecorder: NSButton {
             ])
         } else {
             bezelStyle = .rounded
-            font = .monospacedSystemFont(ofSize: 13, weight: .medium)
-            widthAnchor.constraint(equalToConstant: 106).isActive = true
+            font = .systemFont(ofSize: 13, weight: .medium)
         }
         showCurrent()
     }
@@ -46,8 +46,9 @@ final class ShortcutRecorder: NSButton {
 
     private func showCurrent() {
         if let row {
-            row.show(shortcut: shortcut)
-            setAccessibilityValue(shortcut?.label ?? L10n.text("未设置快捷键"))
+            let warning = shortcut == nil ? unavailable.map { L10n.format("%@ 已被占用", $0.label) } : nil
+            row.show(shortcut: shortcut, warning: warning)
+            setAccessibilityValue(shortcut?.label ?? warning ?? L10n.text("未设置快捷键"))
             setAccessibilityHelp(L10n.text(shortcut == nil ? "设置快捷键" : "修改快捷键"))
         } else {
             title = shortcut?.label ?? L10n.text("设置快捷键")
@@ -119,7 +120,7 @@ final class ShortcutRecorder: NSButton {
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 }
 
-private final class ShortcutRecorderRow: NSView {
+final class ShortcutRecorderRow: NSView {
     private let theme: LauncherTheme
     private let keys = NSStackView()
     private let action = NSTextField(labelWithString: "")
@@ -152,8 +153,10 @@ private final class ShortcutRecorderRow: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func show(shortcut: LauncherShortcut?) {
-        let labels = shortcut?.keycaps.map(keycap) ?? [NSTextField(labelWithString: L10n.text("未设置快捷键"))]
+    func show(shortcut: LauncherShortcut?, warning: String?) {
+        let fallback = NSTextField(labelWithString: warning ?? L10n.text("未设置快捷键"))
+        if warning != nil { fallback.textColor = .systemOrange }
+        let labels = shortcut?.keycaps.map(keycap) ?? [fallback]
         update(labels, actionTitle: shortcut == nil ? "设置" : "修改", recording: false)
     }
 
@@ -171,6 +174,10 @@ private final class ShortcutRecorderRow: NSView {
     }
 
     private func keycap(_ text: String) -> NSView {
+        Self.keycap(text, theme: theme)
+    }
+
+    static func keycap(_ text: String, theme: LauncherTheme) -> NSView {
         let cap = NSView()
         cap.wantsLayer = true
         cap.layer?.cornerRadius = 6

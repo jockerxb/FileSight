@@ -176,12 +176,17 @@ public struct IndexView {
 
 final class ScanToken {
     private let lock = NSLock()
+    private let writer = NSLock()
     private var stopped = false
-    func cancel() { lock.lock(); stopped = true; lock.unlock() }
+    func cancel() {
+        lock.withLock { stopped = true }
+        // Drain a pending write before another generation changes authorization.
+        writer.withLock {}
+    }
     var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
     func withActive(_ work: () throws -> Void) rethrows {
-        lock.lock(); defer { lock.unlock() }
-        if !stopped { try work() }
+        writer.lock(); defer { writer.unlock() }
+        if !cancelled { try work() }
     }
 }
 
@@ -212,6 +217,7 @@ public final class FileIndex {
     private let timeout: TimeInterval
     private let database: IndexDatabase?
     private var pendingEventID: UInt64 = 0
+    private var firstFilesHandler: (() -> Void)?
     private var initialJobs: [String: (remaining: Int, completed: Int)] = [:]
     private var databaseBuildInProgress = false
     private var databaseWriteFailed = false
@@ -268,10 +274,43 @@ public final class FileIndex {
         return completed
     }
 
-    public func initialBuildStatus() -> (completedFolders: Int, building: Bool, hasIssues: Bool) {
+    public struct InitialBuildStatus {
+        public let items: Int
+        public let building: Bool
+        public let activeRoot: String?
+        public let issuePath: String?
+        public let issue: String?
+
+        public init(items: Int = 0, building: Bool = true, activeRoot: String? = nil,
+                    issuePath: String? = nil, issue: String? = nil) {
+            self.items = items
+            self.building = building
+            self.activeRoot = activeRoot
+            self.issuePath = issuePath
+            self.issue = issue
+        }
+    }
+
+    // The onboarding timer only needs a count and one representative issue.
+    // Avoid rebuilding the fallback search pages or enumerating every warning.
+    public func initialBuildStatus() -> InitialBuildStatus {
+        let indexed = database?.fileCount
         lock.lock(); defer { lock.unlock() }
-        return (initialJobs.values.reduce(0) { $0 + $1.completed }, databaseBuildInProgress,
-                databasePreparationError != nil || databaseWriteFailed || !durableErrors.isEmpty || errorCount > 0)
+        let active = roots.first { (initialJobs[$0.path]?.remaining ?? 0) > 0 }
+        var path: String?
+        var issue = databasePreparationError ?? durableErrors[""]?.first
+        if !databaseBuildInProgress && issue == nil {
+            if let entry = durableErrors.first {
+                if !databaseWriteFailed { path = entry.key }
+                issue = entry.value.first
+            } else if errorCount > 0, let entry = records.first(where: { !$0.value.errors.isEmpty }) {
+                path = entry.key
+                issue = entry.value.errors.first
+            }
+        }
+        return InitialBuildStatus(items: databasePreparationError == nil ? indexed ?? count : 0,
+                                  building: databaseBuildInProgress, activeRoot: active?.path,
+                                  issuePath: path, issue: issue)
     }
 
     // Entry point for unsandboxed scanner verification. The App uses the
@@ -292,13 +331,15 @@ public final class FileIndex {
         roots = []; records = [:]; cachedPages = []; pagesDirty = false
         count = 0; errorCount = 0; durableErrors = [:]; dirty = []; needsRebuild = false
         initialJobs = [:]
+        firstFilesHandler = nil
         databasePreparationError = nil
         scanning = false; watchFailed = false; databaseBuildInProgress = false; databaseWriteFailed = false; revision += 1
         lock.unlock()
         withExtendedLifetime(previousWatcher) {}
     }
 
-    public func start(authorizedRoots: [ScanRoot], watch: Bool = true, forceRebuild: Bool = false) {
+    public func start(authorizedRoots: [ScanRoot], watch: Bool = true, forceRebuild: Bool = false,
+                      onFirstFiles: (() -> Void)? = nil) {
         var selected: [ScanRoot] = []
         for root in authorizedRoots.sorted(by: { $0.path.count < $1.path.count }) {
             if !selected.contains(where: { $0.contains(root.path) }) { selected.append(root) }
@@ -325,6 +366,7 @@ public final class FileIndex {
         dirty = []; needsRebuild = false; watchFailed = false
         pendingEventID = checkpoint > 0 ? checkpoint : currentEventID
         initialJobs = Dictionary(uniqueKeysWithValues: initialPaths.map { ($0, (remaining: 1, completed: 0)) })
+        firstFilesHandler = initialPaths.isEmpty ? nil : onFirstFiles
         databaseBuildInProgress = !initialPaths.isEmpty
         databaseWriteFailed = false
         scanning = databaseBuildInProgress; revision += 1
@@ -386,6 +428,46 @@ public final class FileIndex {
         return jobs
     }
 
+    private func publishBuildPage(token current: ScanToken, hasFiles: Bool, newRevision: Bool = true) {
+        lock.lock()
+        guard !current.cancelled else { lock.unlock(); return }
+        if newRevision { revision += 1 }
+        guard hasFiles else { lock.unlock(); return }
+        let handler = firstFilesHandler
+        firstFilesHandler = nil
+        lock.unlock()
+        handler?()
+    }
+
+    // A worker owns a directory until jobs.complete. Check cancellation
+    // between commits and publish only committed counts to search readers.
+    private func writeBuildBatch(_ batch: [DirectoryListing], database: IndexDatabase, token current: ScanToken) throws {
+        var small: [DirectoryListing] = []
+        for item in batch {
+            guard !current.cancelled else { return }
+            guard item.entries.count > 1024 else { small.append(item); continue }
+            var seen = Set<String>()
+            var first: [FileEntry] = []
+            var rest: [FileEntry] = []
+            for entry in item.entries where seen.insert(entry.path).inserted {
+                if first.count < 256 && entry.kind != "文件夹" { first.append(entry) }
+                else { rest.append(entry) }
+            }
+            guard !first.isEmpty else { small.append(item); continue }
+            var fresh = false
+            try current.withActive { fresh = try database.beginFreshDirectory(item, firstPage: first) }
+            guard fresh else { small.append(item); continue }
+            publishBuildPage(token: current, hasFiles: true)
+            for offset in stride(from: 0, to: rest.count, by: 2048) {
+                guard !current.cancelled else { return }
+                let page = rest[offset..<min(offset + 2048, rest.count)]
+                try current.withActive { try database.appendBuildPage(page, to: item.job.path) }
+                publishBuildPage(token: current, hasFiles: false)
+            }
+        }
+        if !small.isEmpty { try current.withActive { try database.replaceBuildBatch(small) } }
+    }
+
     private func schedule(_ initial: [DirectoryJob], token current: ScanToken, parallelism: Int, initialBuild: Bool = false) {
         let jobs = DirectoryJobs(initial)
         let group = DispatchGroup()
@@ -394,48 +476,63 @@ public final class FileIndex {
             DispatchQueue.global(qos: .utility).async { [self] in
                 let session = ScanWorkerSession(executable: workerURL, timeout: timeout, token: current)
                 defer { session.stop(); group.leave() }
+                var foundFiles = false
+                var firstJob = true
                 while let job = jobs.next(token: current) {
-                    var entries: [FileEntry] = []
-                    var children: Set<String> = []
-                    var identities: [String: DirectoryIdentity] = [:]
-                    var errors: [String] = []
-                    var failed = false
-                    do {
-                        try session.scan(ScanRequest(path: job.path, root: job.root)) { response in
-                            entries.append(contentsOf: response.entries)
-                            children.formUnion(response.directories)
-                            identities.merge(response.identities ?? [:]) { _, new in new }
-                            errors.append(contentsOf: response.errors)
-                            failed = response.failed == true
+                    let first = session.listing(for: job)
+                    var batch = [first]
+                    // Publish the first files promptly. Afterwards coalesce small
+                    // siblings without ever waiting for work that we must enqueue.
+                    if initialBuild, database != nil, !firstJob {
+                        let deadline = ProcessInfo.processInfo.systemUptime + 0.05
+                        var items = first.entries.count
+                        while items < 512, batch.count < 32, ProcessInfo.processInfo.systemUptime < deadline,
+                              let next = jobs.next(token: current, wait: false) {
+                            let listing = session.listing(for: next)
+                            batch.append(listing)
+                            items += listing.entries.count
                         }
-                    } catch {
-                        errors.append("\(job.path)：\(error.localizedDescription)")
-                        failed = true
                     }
-                    if failed { entries = []; children = []; identities = [:] }
-                    var databaseChildren: Set<String>?
-                    var databaseFailed = false
+                    firstJob = false
+                    var changed: Set<String>?
+                    var failure: String?
                     if let database {
                         do {
-                            try current.withActive {
-                                if failed { try database.replaceScanErrors(path: job.path, errors: errors) }
-                                else { databaseChildren = try database.replaceDirectory(path: job.path, entries: entries, children: identities, errors: errors) }
+                            if initialBuild {
+                                try writeBuildBatch(batch, database: database, token: current)
+                                changed = []
+                            } else {
+                                try current.withActive {
+                                    if first.failed {
+                                        try database.replaceScanErrors(path: job.path, errors: first.errors)
+                                    } else {
+                                        changed = try database.replaceDirectory(path: job.path, entries: first.entries,
+                                                                                children: first.identities, errors: first.errors)
+                                    }
+                                }
                             }
                         } catch {
-                            errors.append("\(job.path)：\(error.localizedDescription)"); failed = true; databaseFailed = true
+                            failure = error.localizedDescription
                         }
                     }
-                    let next = commit(job: job, entries: entries, children: children, identities: identities,
-                                      errors: errors, failed: failed, databaseFailed: databaseFailed,
-                                      databaseChildren: databaseChildren, token: current)
-                    if initialBuild {
-                        lock.lock()
-                        if !current.cancelled, let progress = initialJobs[job.root.path] {
-                            initialJobs[job.root.path] = (progress.remaining - 1 + next.count, progress.completed + 1)
+                    for item in batch {
+                        let errors = failure.map { item.errors + ["\(item.job.path)：\($0)"] } ?? item.errors
+                        let next = commit(job: item.job, entries: item.entries, children: item.children, identities: item.identities,
+                                          errors: errors, failed: item.failed || failure != nil, databaseFailed: failure != nil,
+                                          databaseChildren: changed, token: current)
+                        if initialBuild {
+                            lock.lock()
+                            if !current.cancelled, let progress = initialJobs[item.job.root.path] {
+                                initialJobs[item.job.root.path] = (progress.remaining - 1 + next.count, progress.completed + 1)
+                            }
+                            lock.unlock()
+                            if !foundFiles, failure == nil, item.entries.contains(where: { $0.kind != "文件夹" }) {
+                                foundFiles = true
+                                publishBuildPage(token: current, hasFiles: true, newRevision: false)
+                            }
                         }
-                        lock.unlock()
+                        jobs.complete(children: next)
                     }
-                    jobs.complete(children: next)
                 }
             }
         }
@@ -446,6 +543,7 @@ public final class FileIndex {
             lock.lock()
             guard !current.cancelled else { lock.unlock(); return }
             if let refreshedErrors, !databaseWriteFailed { durableErrors = refreshedErrors }
+            if initialBuild { firstFilesHandler = nil }
             scanning = false; revision += 1
             let pending = takePending()
             let checkpoint = pendingEventID

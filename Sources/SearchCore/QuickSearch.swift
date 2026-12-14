@@ -87,9 +87,6 @@ public enum QuickSearch {
         if spellingFallback && alternatives.isEmpty {
             return QuickSearchResult(rows: [], total: 0, milliseconds: 0, isComplete: true, typeCounts: nil)
         }
-        let allowPhonetic = !needle.unicodeScalars.contains { scalar in
-            switch scalar.value { case 0x3400...0x9FFF, 0x20000...0x2FA1F: return true; default: return false }
-        }
         let mask = NameFingerprint(words: tokens)
         let words = tokens.map { Array($0.utf8CString) }
         let visibleKinds = parsed.matchingKinds
@@ -117,8 +114,7 @@ public enum QuickSearch {
                         break pageLoop
                     }
                 }
-                if !spellingFallback && !tokens.isEmpty && !page.fingerprints[offset].canContain(mask) &&
-                    !(allowPhonetic && page.phoneticFingerprints[offset].canContain(mask)) { continue }
+                if !spellingFallback && !page.fingerprints[offset].canContain(mask) { continue }
                 let entry = page.entries[offset]
                 guard parsed.matches(entry, kinds: candidateKinds) else { continue }
                 // Both sides are normalized Unicode. UTF-8 literal matching is

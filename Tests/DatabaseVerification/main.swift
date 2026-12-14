@@ -60,6 +60,25 @@ let image = FileEntry(path: "/fixture/财务 资料/xcode.png", modified: now, c
 let archive = FileEntry(path: "/fixture/财务 资料/xcode.zip", modified: now, created: now, kind: "zip")
 let facetEntries = [report, excluded, similar, image, archive]
 _ = try filterFixture.replaceDirectory(path: "/fixture", entries: facetEntries, children: [:])
+let emptyCategory = try filterFixture.searchWithCounts(parsed: .parse("xcode", typeScope: .video),
+    order: .relevance, ascending: true, limit: 10, allowSpellingFallback: true,
+    cancellation: SearchCancellation()) { page in
+        try require(page.rows.isEmpty && !page.usedSpellingFallback, "其他分类有精确匹配时不应单独纠错")
+    }
+try require(emptyCategory?.total == 0 && emptyCategory?.types.count(for: .all) == facetEntries.count,
+            "空分类不应覆盖其他分类的精确统计")
+for scope in [FileTypeScope.all, .image, .video] {
+    let typo = ParsedSearchQuery.parse("xcdoe@财务", excludedFolders: [".venv"], typeScope: scope)
+    let memory = QuickSearch.search(pages: [SearchPage(entries: facetEntries)], parsed: typo, order: .relevance,
+                                    ascending: true, limit: 1, spellingFallback: true, collectTypeCounts: true)!
+    let result = try filterFixture.searchWithCounts(parsed: typo, order: .relevance, ascending: true, limit: 1,
+                                                    allowSpellingFallback: true, cancellation: SearchCancellation()) { page in
+        try require(page.usedSpellingFallback && page.rows.count == min(1, memory.total), "拼写纠错的分页不一致")
+    }
+    try require(result?.total == memory.total && result?.total == result?.types.count(for: scope) &&
+                result?.types.count(for: .all) == 4 && result?.types.count(for: .image) == 1,
+                "纠错匹配的分类、总数与当前结果不一致")
+}
 let facetQuery = ParsedSearchQuery.parse("xcode@财务", excludedFolders: [".venv"], typeScope: .image)
 let databaseFacets = try filterFixture.typeCounts(parsed: facetQuery)
 let memoryFacets = QuickSearch.search(pages: [SearchPage(entries: facetEntries)], parsed: facetQuery,
@@ -81,6 +100,17 @@ let snapshot = try filterFixture.searchWithCounts(parsed: facetQuery, order: .re
 }
 try require(snapshot?.total == 1 && snapshot?.types.count(for: .image) == 1 && snapshot?.types.count(for: .all) == 4,
             "后台写入期间，分类数字应和第一页使用同一个索引快照")
+for (query, total, all) in [
+    (facetQuery, 2, 5),
+    (ParsedSearchQuery.parse("xcode@财务", excludedFolders: [".venv"], typeScope: .document), 2, 5),
+    (ParsedSearchQuery.parse("xcode@财务", typeScope: .document), 3, 6),
+    (ParsedSearchQuery.parse("xcode", exactDirectories: ["/fixture/财务 资料备份"]), 1, 1)
+] {
+    let counts = try filterFixture.searchWithCounts(parsed: query, order: .modified, ascending: false, limit: 1,
+                                                    cancellation: SearchCancellation()) { _ in }
+    try require(counts?.total == total && counts?.types.count(for: .all) == all,
+                "索引更新、切换分类、排除目录或限定路径后统计错误")
+}
 let cancelledSnapshot = SearchCancellation()
 let interrupted = try filterFixture.searchWithCounts(parsed: facetQuery, order: .relevance, ascending: true,
                                                       limit: 10, cancellation: cancelledSnapshot) { _ in
@@ -88,6 +118,26 @@ let interrupted = try filterFixture.searchWithCounts(parsed: facetQuery, order: 
 }
 try require(interrupted == nil && (try filterFixture.count(parsed: facetQuery)) == 2,
             "取消计数后应释放快照，下一次可读取已提交的数据")
+
+// The date filter must include the first instant of December and exclude January.
+var utc = Calendar(identifier: .gregorian)
+utc.timeZone = TimeZone(secondsFromGMT: 0)!
+let december = utc.date(from: DateComponents(year: 2026, month: 12, day: 1))!
+let january = utc.date(byAdding: .month, value: 1, to: december)!
+let invoices = [
+    FileEntry(path: "/fixture/发票甲.pdf", modified: december, created: december.addingTimeInterval(-1), kind: "pdf"),
+    FileEntry(path: "/fixture/发票乙.pdf", modified: january, created: january.addingTimeInterval(-1), kind: "pdf")
+]
+_ = try filterFixture.replaceDirectory(path: "/fixture", entries: invoices, children: [:])
+for (input, expected) in [("2026-12 发票", invoices[0]), ("创建于2026-12发票", invoices[1])] {
+    let query = ParsedSearchQuery.parse(input, calendar: utc)
+    let counts = try filterFixture.searchWithCounts(parsed: query, order: .relevance, ascending: true,
+                                                    limit: 10, cancellation: SearchCancellation()) { page in
+        try require(page.rows.map(\.path) == [expected.path], "月份筛选结果错误：\(input)")
+    }
+    try require(counts?.total == 1 && counts?.types.count(for: .document) == 1, "月份筛选统计错误：\(input)")
+}
+
 let advancedFixture = try IndexDatabase(url: store.appendingPathComponent("advanced-fixture.sqlite3"))
 let expensePath = "/fixture/财务"
 let siblingPath = "/fixture/财务备份"
@@ -280,7 +330,54 @@ try require(try scopeDatabase.count(parsed: .parse("独有目录测试")) == 1, 
 scopeIndex.start(roots: [root], watch: false)
 try require(!scopeIndex.view().scanning && scopeDatabase.fileCount == previousCount, "移除目录时重建了保留的索引")
 try require(try scopeDatabase.count(parsed: .parse("独有目录测试")) == 0, "移除授权后仍保留了该目录的结果")
+scopeIndex.start(roots: [], watch: false)
+try require(scopeDatabase.fileCount == 0 && scopeDatabase.checkpoint == 0 &&
+            (try scopeDatabase.count(parsed: .parse("合同"))) == 0, "取消全部授权后仍保留索引或事件进度")
 scopeIndex.stop()
+
+// Pause at the first committed page. A separate reader must be able to
+// search it before the rest of this large directory is published.
+let dense = base.appendingPathComponent("dense")
+try fm.createDirectory(at: dense, withIntermediateDirectories: true)
+for i in 0..<1600 { try Data().write(to: dense.appendingPathComponent("发票-\(i).pdf")) }
+let denseDB = try IndexDatabase(url: store.appendingPathComponent("dense.sqlite3"))
+let denseIndex = FileIndex(database: denseDB)
+let firstPage = DispatchSemaphore(value: 0)
+let resumeBuild = DispatchSemaphore(value: 0)
+denseIndex.start(authorizedRoots: [ScanRoot(url: dense)], watch: false, onFirstFiles: {
+    firstPage.signal()
+    _ = resumeBuild.wait(timeout: .now() + 5)
+})
+try require(firstPage.wait(timeout: .now() + 10) == .success, "首批索引没有通知搜索面板")
+let early = denseIndex.view()
+// The root itself is indexed as a folder, but the first page prioritizes files.
+try require(early.scanning && early.count > 0 && early.count < 1600 &&
+            (try denseDB.count(parsed: .parse("发票"))) == early.count, "首批数据未提交或无法搜索")
+resumeBuild.signal()
+try wait("大目录未完成索引") { !denseIndex.view().scanning }
+try require(denseIndex.view().revision > early.revision && denseDB.fileCount == 1601 &&
+            (try denseDB.count(parsed: .parse("fp"))) == 1600, "首批写入后重复、丢失或未刷新")
+denseIndex.stop()
+denseIndex.start(roots: [dense], watch: false)
+try require(!denseIndex.view().scanning && denseDB.fileCount == 1601, "已完成的大目录应直接复用")
+denseIndex.stop()
+
+// Cancelling from a first-page callback must leave a resumable checkpoint.
+// Remove a file while interrupted and check that a partial row cannot survive.
+let buildInterrupted = DispatchSemaphore(value: 0)
+denseIndex.start(authorizedRoots: [ScanRoot(url: dense)], watch: false, forceRebuild: true, onFirstFiles: {
+    denseIndex.stop()
+    buildInterrupted.signal()
+})
+try require(buildInterrupted.wait(timeout: .now() + 10) == .success, "取消索引时发生阻塞")
+let partial = try denseDB.search(parsed: .parse("发票"), order: .name, ascending: true, limit: 1)
+try require(partial?.rows.count == 1, "未能读到中断前的首批文件")
+if let path = partial?.rows.first?.path { try fm.removeItem(atPath: path) }
+denseIndex.start(roots: [dense], watch: false)
+try wait("中断后未能重新建立索引") { !denseIndex.view().scanning }
+try require(denseDB.fileCount == 1600 && (try denseDB.count(parsed: .parse("发票"))) == 1599,
+            "中断恢复后残留旧数据或缺失文件")
+denseIndex.stop()
 
 // A filesystem access warning is not a database consistency failure. Marking
 // the snapshot complete prevents the same inaccessible path from triggering a

@@ -5,12 +5,12 @@
 <p align="center"><b>简体中文</b> · <a href="README_EN.md">English</a></p>
 
 <p align="center">
-  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.3.2/FileSight.zip"><img src="docs/images/filesight-download-zh.png" alt="下载千里眼 macOS 版" width="336"></a>
+  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.4.0/FileSight.zip"><img src="docs/images/filesight-download-zh.png" alt="下载千里眼 macOS 版" width="336"></a>
 </p>
 
 <p align="center">
   <strong>macOS 13 Ventura 或更新版本 · 仅 Apple 芯片（arm64）</strong><br>
-  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.3.2">v2.3.2 预览版</a> · <a href="docs/USER_GUIDE.zh-CN.md">使用指南</a>
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.0">v2.4.0 预览版</a> · <a href="docs/USER_GUIDE.zh-CN.md">使用指南</a>
 </p>
 
 # 千里眼 · FileSight
@@ -30,16 +30,26 @@
 ## 筛选、预览和打开
 
 - **缩小范围**　点击分类查看匹配项，或用「筛选」限定日期、大小和扩展名。
-- **快速预览**　在列表或网格中，把鼠标移到文件上，按空格在右侧预览，再按一次收起。
+- **快速预览**　在列表或网格中，把鼠标移到文件上，按空格在右侧预览，用方向键切换文件，再按空格收起。
+- **在目录内搜索**　右键点击结果中的文件夹，选择「在此文件夹中搜索」。
+- **拖出文件**　把本地文件从列表或网格拖到其他 App，可复制文件。
 - **定位或打开**　默认按 `↩` 在访达中显示，按 `⇧↩` 直接打开。可在「设置 → 通用」对调这两个操作，也能更改呼出和预览快捷键。
 
 ## 安装
 
 解压 `FileSight.zip`，把「千里眼.app」拖到「应用程序」后打开。只想启动 App 时，可以先选「稍后授权」。
 
-![千里眼安装图示：解压 FileSight.zip 并将千里眼.app 拖入应用程序。若提示无法验证，先核对安装包，再在隐私与安全性中选择仍要打开。打开后按引导选择搜索目录、设置快捷键并建立索引。](docs/images/filesight-install-zh.png)
+预览版尚未经过 Apple 公证。首次打开如遇「Apple 无法验证」，请先核对[安装包校验值](https://github.com/jockerxb/FileSight/releases/download/v2.4.0/SHA256SUMS)，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。 [查看安装图解](docs/images/filesight-install-zh.png)
 
-预览版尚未经过 Apple 公证。首次打开如遇「Apple 无法验证」，请先核对[安装包校验值](https://github.com/jockerxb/FileSight/releases/download/v2.3.2/SHA256SUMS)，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
+### 首次使用
+
+选好目录，点「授权并继续」。设置快捷键时，千里眼会在后台建立索引。点「开始搜索」就能查看已收录的文件。
+
+| 1. 选择搜索目录 | 2. 设置快捷键 | 3. 索引就绪，开始搜索 |
+| :---: | :---: | :---: |
+| [![选择搜索目录](docs/images/filesight-folders-zh.png)](docs/images/filesight-folders-zh.png) | [![设置快捷键](docs/images/filesight-shortcut-zh.png)](docs/images/filesight-shortcut-zh.png) | [![索引就绪，开始搜索](docs/images/filesight-ready-zh.png)](docs/images/filesight-ready-zh.png) |
+
+在「设置 → 高级」点「检查更新」。有新版本时，点「立即下载」即可在浏览器中下载。
 
 ## 隐私
 

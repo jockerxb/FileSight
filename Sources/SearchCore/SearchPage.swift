@@ -28,15 +28,10 @@ public struct NameFingerprint {
 public struct SearchPage {
     public let entries: [FileEntry]
     let fingerprints: [NameFingerprint]
-    let phoneticFingerprints: [NameFingerprint]
     public init(entries: [FileEntry]) {
         self.entries = entries
-        fingerprints = entries.map { NameFingerprint(normalized: $0.searchableName) }
-        phoneticFingerprints = entries.map { NameFingerprint(normalized: $0.searchablePhonetic) }
-    }
-    init(entries: [FileEntry], fingerprints: [NameFingerprint], phoneticFingerprints: [NameFingerprint]) {
-        self.entries = entries
-        self.fingerprints = fingerprints
-        self.phoneticFingerprints = phoneticFingerprints
+        // Tokens can span the original name, Pinyin and initials. Pre-filter
+        // the same text that the final literal check will search.
+        fingerprints = entries.map { NameFingerprint(normalized: $0.searchableText) }
     }
 }
