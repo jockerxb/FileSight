@@ -9,9 +9,11 @@
 </p>
 
 <p align="center">
-  <strong>macOS 13 Ventura 或更新版本 · 仅 Apple 芯片（arm64）</strong><br>
-  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.0">v2.4.0 预览版</a> · <a href="docs/USER_GUIDE.zh-CN.md">使用指南</a>
+  <strong>macOS 13 Ventura 或更新版本 · 仅 Apple 芯片（arm64）</strong> ·
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.0">v2.4.0 预览版</a>
 </p>
+
+<h3 align="center"><a href="docs/USER_GUIDE.zh-CN.md">使用指南 →</a></h3>
 
 # 千里眼 · FileSight
 

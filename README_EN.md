@@ -9,9 +9,11 @@
 </p>
 
 <p align="center">
-  <strong>macOS 13 Ventura or later · Apple silicon only (arm64)</strong><br>
-  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.0">v2.4.0 preview</a> · <a href="docs/USER_GUIDE.en.md">User Guide</a>
+  <strong>macOS 13 Ventura or later · Apple silicon only (arm64)</strong> ·
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.0">v2.4.0 preview</a>
 </p>
+
+<h3 align="center"><a href="docs/USER_GUIDE.en.md">User Guide →</a></h3>
 
 # FileSight · 千里眼
 
