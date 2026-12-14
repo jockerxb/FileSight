@@ -37,17 +37,13 @@
 
 ## 安装
 
-解压 `FileSight.zip`，把「千里眼.app」拖到「应用程序」后打开。只想启动 App 时，可以先选「稍后授权」。
+解压 `FileSight.zip`，把「千里眼.app」拖进「应用程序」后打开。
 
-预览版尚未经过 Apple 公证。首次打开如遇「Apple 无法验证」，请先核对[安装包校验值](https://github.com/jockerxb/FileSight/releases/download/v2.4.0/SHA256SUMS)，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。 [查看安装图解](docs/images/filesight-install-zh.png)
+预览版尚未经过 Apple 公证。首次打开如遇「Apple 无法验证」，请先核对[安装包校验值](https://github.com/jockerxb/FileSight/releases/download/v2.4.0/SHA256SUMS)，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
-### 首次使用
+![安装千里眼及首次使用实机截图。正常打开后，选择搜索目录并授权，设置快捷键，然后开始搜索。](docs/images/filesight-install-zh.png)
 
-选好目录，点「授权并继续」。设置快捷键时，千里眼会在后台建立索引。点「开始搜索」就能查看已收录的文件。
-
-| 1. 选择搜索目录 | 2. 设置快捷键 | 3. 索引就绪，开始搜索 |
-| :---: | :---: | :---: |
-| [![选择搜索目录](docs/images/filesight-folders-zh.png)](docs/images/filesight-folders-zh.png) | [![设置快捷键](docs/images/filesight-shortcut-zh.png)](docs/images/filesight-shortcut-zh.png) | [![索引就绪，开始搜索](docs/images/filesight-ready-zh.png)](docs/images/filesight-ready-zh.png) |
+**首次使用**　[选择搜索目录](docs/images/filesight-folders-zh.png) · [设置快捷键](docs/images/filesight-shortcut-zh.png) · [开始搜索](docs/images/filesight-ready-zh.png)
 
 在「设置 → 高级」点「检查更新」。有新版本时，点「立即下载」即可在浏览器中下载。
 
