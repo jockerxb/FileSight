@@ -20,9 +20,10 @@ Dates use the modification time by default. To search by creation date instead, 
 
 ## Folders and filters
 
-- **Search one folder.** Right-click a folder in the results and choose **Search in This Folder**. Or type `invoice@finance` and pick a path from the suggestions. Put the date and file type before `@`.
+- **Search one folder.** Right-click a folder, choose **Search in This Folder**, then enter your keywords. Click × on the folder label to remove the restriction and keep your keywords.
+- **Choose between folders with similar names.** Type `invoice@finance` and pick a path from the suggestions. Put the date and type before `@`, as in `2026-03 invoice pdf@finance`.
 - **Find recent PDFs.** Type `invoice pdf`, click **Filters**, choose **Modified** and **Last 7 days**, then click **Apply filters**. You can also set size limits, enter extensions, or select several file types.
-- **Find the newest copy.** Change **Name match** to **Modified** and use the arrow to switch the sort order. Click × on a filter to remove it.
+- **Find the newest copy.** Change **Name match** to **Modified** and use the arrow to switch the sort order.
 
 ![Three sample invoice PDFs in Downloads with the date, file size, extension, and file type controls expanded](images/guide-filters-en.png)
 
@@ -41,7 +42,11 @@ For a weekly expense report, search for `invoice pdf` and filter by **Last 7 day
 
 Choose that bookmark next week to run the search again. FileSight recalculates the dates and restores your folder, filters, and sort order. **Delete saved search** removes the bookmark and leaves your files in place.
 
+**Does a bookmark ask for access?** Go to **Settings → Folders → Add folder…**, grant access to the original folder, then choose the bookmark again.
+
 ## Shortcuts
+
+Click the grid icon at the top right to see image and video thumbnails. Click the list icon to switch back. In either view, press Space to preview a file or right-click it and choose **Quick Look**.
 
 | Default action | Result |
 | --- | --- |
