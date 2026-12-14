@@ -56,9 +56,7 @@ In **Settings → Advanced**, click **Check for Updates**. If a new version is a
 FileSight uses read-only access to the folders you choose. It indexes filenames, paths, sizes, and dates without searching document contents. The index and saved searches stay on your Mac. Other queries leave no search history. [Privacy details (中文)](PRIVACY.md)
 
 <details>
-<summary>Build from source and verify</summary>
-
-[![Verify](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml/badge.svg)](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml)
+<summary>Build and test locally</summary>
 
 Requires Apple Command Line Tools and Swift 5.10 or later, with no third-party runtime dependencies.
 

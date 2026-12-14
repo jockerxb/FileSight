@@ -1,16 +1,18 @@
-# 千里眼 · 构建与验证
+# 千里眼 · 本机构建与验证
 
 [返回项目首页](../README.md) · [使用指南](USER_GUIDE.zh-CN.md)
+
+仅修改文档时，在本机检查链接、图片和示例即可。修改代码后，按改动范围运行相应测试。发布安装包前，在 Mac 上执行以下全部命令。
 
 需要 Apple Command Line Tools 和 Swift 5.10 或更新版本，无第三方依赖。
 
 ```sh
-zsh scripts/build-app.sh --preview
 zsh scripts/verify.sh
 python3 scripts/verify-privacy.py
+zsh scripts/build-app.sh --preview
 ```
 
-构建产物为 `dist/千里眼.app` 和 `dist/FileSight.zip`。预览构建使用 ad-hoc 签名，未进行 Apple 公证；从网上下载后可能被 macOS 拦截。面向其他用户的正式安装包需要 Developer ID 签名与 Apple 公证。
+第二条命令验证主程序和扫描进程的沙盒权限。最后一条命令生成 `dist/千里眼.app` 和 `dist/FileSight.zip`，并核对签名与权限。预览构建使用 ad-hoc 签名，未进行 Apple 公证，从网上下载后可能被 macOS 拦截。正式分发需要 Developer ID 签名与 Apple 公证。
 
 自动验证创建临时文件树，检查超过 1000 条结果无截断、同名文件、隐藏文件、package 内部、Unicode 匹配、所有排序方向、重新扫描、范围切换取消及错误上报。测试结束会清理自己的临时文件。
 

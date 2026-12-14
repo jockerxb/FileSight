@@ -54,9 +54,7 @@
 千里眼只读访问你授权的目录，索引文件名、路径、大小和时间等信息，不搜索文档正文。索引和保存的搜索都留在本机，普通查询不记入历史。[隐私说明](PRIVACY.md)
 
 <details>
-<summary>源码构建与验证</summary>
-
-[![Verify](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml/badge.svg)](https://github.com/jockerxb/FileSight/actions/workflows/verify.yml)
+<summary>本机构建与验证</summary>
 
 需要 Apple Command Line Tools、Swift 5.10 或更新版本，无第三方运行时依赖。
 
