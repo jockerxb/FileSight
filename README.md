@@ -66,6 +66,8 @@ zsh scripts/verify.sh
 python3 scripts/verify-privacy.py
 ```
 
+[构建与验证说明](docs/BUILD.zh-CN.md)
+
 </details>
 
 [MIT 许可](LICENSE) · [问题反馈](https://github.com/jockerxb/FileSight/issues) · [私下报告安全问题](SECURITY.md)

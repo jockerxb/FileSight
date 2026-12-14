@@ -354,6 +354,7 @@ enum L10n {
         "立即下载": "Download Now",
         "检查失败，请稍后重试": "Check failed. Try again later.",
         "GitHub 主页": "GitHub Homepage",
+        "使用指南": "User Guide",
         "无法打开浏览器": "Could not open the browser",
         "正在同步": "Syncing",
         "正在建库": "Building index",
