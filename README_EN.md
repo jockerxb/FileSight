@@ -5,12 +5,12 @@
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
 <p align="center">
-  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.4.0/FileSight.zip"><img src="docs/images/filesight-download-en.png" alt="Download FileSight for macOS" width="336"></a>
+  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.4.1/FileSight.zip"><img src="docs/images/filesight-download-en.png" alt="Download FileSight for macOS" width="336"></a>
 </p>
 
 <p align="center">
   <strong>macOS 13 Ventura or later · Apple silicon only (arm64)</strong> ·
-  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.0">v2.4.0 preview</a>
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.1">v2.4.1 preview</a>
 </p>
 
 <h3 align="center"><a href="docs/USER_GUIDE.en.md">User Guide →</a></h3>
@@ -41,7 +41,7 @@ Looking for invoices every week? Search for `invoice pdf` and apply **Last 7 day
 
 Unzip `FileSight.zip`, drag `千里眼.app` to Applications, then open it.
 
-This preview hasn't been notarized by Apple. If macOS can't verify the app on first launch, check the [download checksum](https://github.com/jockerxb/FileSight/releases/download/v2.4.0/SHA256SUMS) and follow [Apple’s instructions](https://support.apple.com/en-us/102445).
+This preview hasn't been notarized by Apple. If macOS can't verify the app on first launch, check the [download checksum](https://github.com/jockerxb/FileSight/releases/download/v2.4.1/SHA256SUMS) and follow [Apple’s instructions](https://support.apple.com/en-us/102445).
 
 ![Install FileSight and follow the three first-run screens to allow folders, set a shortcut, and start searching.](docs/images/filesight-install-en.png)
 

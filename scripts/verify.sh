@@ -9,3 +9,8 @@ swift run --disable-sandbox --cache-path .build/cache -c release QuickSearchVeri
 swift build --disable-sandbox --cache-path .build/cache -c release --product ScanWorker
 swift run --disable-sandbox --cache-path .build/cache -c release DatabaseVerification
 swift run --disable-sandbox --cache-path .build/cache UpdateVerification
+if xcrun --find xctest >/dev/null 2>&1; then
+    swift test --disable-sandbox --cache-path .build/cache
+else
+    print -u2 '未找到 XCTest，跳过搜索面板回归测试。'
+fi

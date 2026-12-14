@@ -12,6 +12,7 @@ let package = Package(
         .target(name: "UpdateKit"),
         .executableTarget(name: "ReleaseCheck", dependencies: ["UpdateKit"]),
         .executableTarget(name: "QianLiYan", dependencies: ["SearchCore", "UpdateKit"]),
+        .testTarget(name: "LauncherTests", dependencies: ["QianLiYan"]),
         .executableTarget(name: "UpdateVerification", dependencies: ["UpdateKit"], path: "Tests/UpdateVerification"),
         .executableTarget(name: "SearchVerification", dependencies: ["SearchCore"], path: "Tests/SearchVerification"),
         .executableTarget(name: "QuickSearchVerification", dependencies: ["SearchCore"], path: "Tests/QuickSearchVerification"),

@@ -5,12 +5,12 @@
 <p align="center"><b>简体中文</b> · <a href="README_EN.md">English</a></p>
 
 <p align="center">
-  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.4.0/FileSight.zip"><img src="docs/images/filesight-download-zh.png" alt="下载千里眼 macOS 版" width="336"></a>
+  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.4.1/FileSight.zip"><img src="docs/images/filesight-download-zh.png" alt="下载千里眼 macOS 版" width="336"></a>
 </p>
 
 <p align="center">
   <strong>macOS 13 Ventura 或更新版本 · 仅 Apple 芯片（arm64）</strong> ·
-  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.0">v2.4.0 预览版</a>
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.4.1">v2.4.1 预览版</a>
 </p>
 
 <h3 align="center"><a href="docs/USER_GUIDE.zh-CN.md">使用指南 →</a></h3>
@@ -41,7 +41,7 @@
 
 解压 `FileSight.zip`，把「千里眼.app」拖进「应用程序」后打开。
 
-预览版尚未经过 Apple 公证。首次打开如遇「Apple 无法验证」，请先核对[安装包校验值](https://github.com/jockerxb/FileSight/releases/download/v2.4.0/SHA256SUMS)，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
+预览版尚未经过 Apple 公证。首次打开如遇「Apple 无法验证」，请先核对[安装包校验值](https://github.com/jockerxb/FileSight/releases/download/v2.4.1/SHA256SUMS)，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
 ![安装千里眼及首次使用实机截图。正常打开后，选择搜索目录并授权，设置快捷键，然后开始搜索。](docs/images/filesight-install-zh.png)
 

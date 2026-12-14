@@ -32,19 +32,21 @@ struct SavedSearch: Codable {
             return left == right
         }
 
-        func menuSummary(named name: String) -> String {
+        var scopePath: String? { folderPath ?? rootPath }
+
+        func menuSummary(named name: String, labels: [String: String]) -> String {
             let parsed = ParsedSearchQuery.parse(query)
             var parts: [String] = []
             if !parsed.text.isEmpty, name.localizedCaseInsensitiveCompare(query) != .orderedSame,
                name.localizedCaseInsensitiveCompare(parsed.text) != .orderedSame {
                 parts.append(parsed.text)
             }
-            if let scope = folderPath ?? rootPath { parts.append(L10n.folderName(scope)) }
+            if let scopePath { parts.append(labels[scopePath] ?? L10n.folderName(scopePath)) }
             return (parts + filterDescriptions(parsed)).joined(separator: " · ")
         }
 
-        func confirmationSummary(defaultScope: String, sorting: String) -> String {
-            let scope = (folderPath ?? rootPath).map(L10n.folderName) ?? defaultScope
+        func confirmationSummary(defaultScope: String, sorting: String, labels: [String: String]) -> String {
+            let scope = scopePath.map { labels[$0] ?? L10n.folderName($0) } ?? defaultScope
             var lines = [
                 L10n.format("关键词：%@", query.isEmpty ? L10n.text("无") : query),
                 L10n.format("搜索范围：%@", scope),

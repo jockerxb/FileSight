@@ -21,7 +21,8 @@ enum LauncherTheme: Int, CaseIterable {
 final class LauncherDropdown: NSButton {
     private let choices = NSMenu()
     private var choiceCount = 0
-    private(set) var indexOfSelectedItem = 0
+    private weak var selectedChoice: NSMenuItem?
+    var indexOfSelectedItem: Int { selectedChoice?.tag ?? -1 }
     var onSelection: (() -> Void)?
 
     init(label: String, titles: [String]) {
@@ -39,14 +40,21 @@ final class LauncherDropdown: NSButton {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func replaceItems(_ titles: [String], selected: Int = 0) {
+    func replaceItems(_ titles: [String], selected: Int = 0, toolTips: [String?] = []) {
+        selectedChoice = nil
         choices.removeAllItems()
         choiceCount = titles.count
         for (index, title) in titles.enumerated() {
             let item = choices.addItem(withTitle: title, action: #selector(choose(_:)), keyEquivalent: "")
             item.target = self; item.tag = index
+            if toolTips.indices.contains(index) { item.toolTip = toolTips[index] }
         }
-        selectItem(at: selected)
+        if titles.isEmpty {
+            title = ""
+            setAccessibilityValue(title)
+        } else {
+            selectItem(at: titles.indices.contains(selected) ? selected : 0)
+        }
     }
 
     func setSupplementaryItems(_ items: [NSMenuItem]) {
@@ -57,9 +65,9 @@ final class LauncherDropdown: NSButton {
     }
 
     func selectItem(at index: Int) {
-        guard let item = choices.item(at: index) else { return }
-        choices.item(at: indexOfSelectedItem)?.state = .off
-        indexOfSelectedItem = index
+        guard (0..<choiceCount).contains(index), let item = choices.item(at: index) else { return }
+        selectedChoice?.state = .off
+        selectedChoice = item
         item.state = .on
         title = item.title
         setAccessibilityValue(title)
@@ -350,6 +358,7 @@ extension NSEvent {
 final class SearchPanel: NSPanel {
     var onCancel: (() -> Void)?
     var onKeyDown: ((NSEvent) -> Bool)?
+    var onFocusChange: (() -> Void)?
     private var resizeTimer: Timer?
     private var resizeTarget: CGFloat?
     private var pointerOnScreen: NSPoint?
@@ -360,6 +369,14 @@ final class SearchPanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    @discardableResult
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let previous = firstResponder
+        let accepted = super.makeFirstResponder(responder)
+        if previous !== firstResponder { onFocusChange?() }
+        return accepted
+    }
+
     override func cancelOperation(_ sender: Any?) { onCancel?() ?? orderOut(nil) }
 
     func trackPointer(in view: NSView) {

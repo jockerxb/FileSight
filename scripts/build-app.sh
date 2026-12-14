@@ -42,7 +42,7 @@ if [[ -x "$icon_developer_dir/usr/bin/actool" ]]; then
         mkdir -p "$staging/layered-icon"
         DEVELOPER_DIR="$icon_developer_dir" xcrun --sdk macosx actool \
             --compile "$staging/layered-icon" --platform macosx --minimum-deployment-target 13.0 \
-            --app-icon QianLiYan --output-partial-info-plist "$staging/icon.plist" assets/branding/QianLiYan.icon
+            --app-icon QianLiYan --output-partial-info-plist "$staging/icon.plist" "$PWD/assets/branding/QianLiYan.icon"
         [[ "$(plutil -extract CFBundleIconName raw "$staging/icon.plist")" == QianLiYan ]]
         cp "$staging/layered-icon/Assets.car" "$app/Contents/Resources/Assets.car"
         icon_name_key='<key>CFBundleIconName</key><string>QianLiYan</string>'

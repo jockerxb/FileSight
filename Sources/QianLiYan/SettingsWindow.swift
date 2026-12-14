@@ -462,8 +462,9 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             folderRows.removeArrangedSubview(row)
             row.removeFromSuperview()
         }
+        let names = L10n.folderLabels(for: authorizedPaths)
         let rows = authorizedPaths.enumerated().map { index, path -> NSView in
-            let name = L10n.folderName(path)
+            let name = names[path] ?? L10n.folderName(path)
             let label = FolderText(labelWithString: name)
             label.font = .systemFont(ofSize: 12, weight: .medium)
             let location = FolderText(labelWithString: L10n.displayPath(path))
@@ -519,7 +520,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         guard let window, authorizedPaths.indices.contains(sender.tag) else { return }
         let path = authorizedPaths[sender.tag]
         let dialog = NSAlert()
-        dialog.messageText = L10n.format("撤销「%@」的授权？", L10n.folderName(path))
+        let name = L10n.folderLabels(for: authorizedPaths)[path] ?? L10n.folderName(path)
+        dialog.messageText = L10n.format("撤销「%@」的授权？", name)
         dialog.informativeText = L10n.text("撤销授权后，千里眼会停止索引该目录。")
         dialog.addButton(withTitle: L10n.text("保留"))
         dialog.addButton(withTitle: L10n.text("撤销授权"))

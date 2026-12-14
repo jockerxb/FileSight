@@ -46,11 +46,12 @@ Choose that bookmark next week to run the search again. FileSight recalculates t
 
 ## Shortcuts
 
-Click the grid icon at the top right to see image and video thumbnails. Click the list icon to switch back. In either view, press Space to preview a file or right-click it and choose **Quick Look**.
+Click the grid icon at the top right to see image and video thumbnails. Click the list icon to switch back. In either view, right-click a file and choose **Quick Look** to preview it.
 
 | Default action | Result |
 | --- | --- |
 | `⌘↑` | Show or hide search |
+| Press `↓` after typing, then Space | Focus the results and preview the highlighted file |
 | Hover over a file in either view and press Space | Open the preview on the right. Press Space again to close it |
 | Arrow keys while previewing | Switch files |
 | Return or double-click | Reveal a file in Finder or launch an app |

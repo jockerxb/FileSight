@@ -294,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.delegate = self
         panel.onCancel = { [weak self] in self?.cancelSearch() }
         panel.onKeyDown = { [weak self] event in self?.handleSearchKey(event) ?? false }
+        panel.onFocusChange = { [weak self] in self?.updatePreviewHint() }
         panel.isFloatingPanel = true; panel.level = .floating
         // Automatic hiding would create a second, asynchronous source of truth.
         panel.hidesOnDeactivate = false
@@ -337,7 +338,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         refreshScopeMenu()
         scope.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         scope.cell?.lineBreakMode = .byTruncatingMiddle
-        scope.toolTip = roots.map(\.path).joined(separator: "；")
         sort.onSelection = { [weak self] in self?.sortChanged() }
         configure(direction, title: "", action: #selector(toggleDirection))
         updateDirection()
@@ -628,22 +628,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         switch commandSelector {
         case #selector(NSResponder.cancelOperation(_:)): cancelSearch(); return true
-        case #selector(NSResponder.moveDown(_:)): selectOffset(1); return true
-        case #selector(NSResponder.moveUp(_:)): selectOffset(-1); return true
+        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)): focusResults(); return true
         case #selector(NSResponder.insertNewline(_:)): performSelected(); return true
         default: return false
         }
     }
-    func selectOffset(_ offset: Int) {
+    private func focusResults() {
         guard !rows.isEmpty, !awaitingReplacement else { return }
         panel.resetPreviewPointerIntent()
-        if showsPreviewGrid {
-            panel.makeFirstResponder(previewGrid)
-            return
-        }
-        let row = max(0, min(rows.count - 1, table.selectedRow < 0 ? 0 : table.selectedRow + offset))
-        panel.makeFirstResponder(table)
-        selectPreviewRow(row)
+        // The search already highlighted a result. Let the next arrow move it.
+        panel.makeFirstResponder(showsPreviewGrid ? previewGrid : table)
+        let row = showsPreviewGrid ? previewGrid.selectionIndexPaths.first?.item ?? 0 : table.selectedRow
+        selectPreviewRow(rows.indices.contains(row) ? row : 0)
     }
     private var searchInput: String {
         field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -680,11 +676,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         heading.isEnabled = false
         menu.addItem(heading)
         let remove = NSMenu(title: L10n.text("删除已保存的搜索"))
+        let labels = L10n.folderLabels(for: roots.map(\.path) + savedSearches.compactMap { $0.criteria.scopePath })
         for saved in savedSearches {
             let item = menu.addItem(withTitle: saved.name, action: #selector(restoreSavedSearch(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = saved
-            let detail = saved.criteria.menuSummary(named: saved.name)
+            let detail = saved.criteria.menuSummary(named: saved.name, labels: labels)
             if !detail.isEmpty {
                 if #available(macOS 14.4, *) { item.subtitle = detail }
                 item.toolTip = detail
@@ -731,7 +728,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let sorting = order == .relevance ? L10n.text("名称匹配度")
             : Self.orderTitles[sort.indexOfSelectedItem] + " · " + direction.title
         let scopeTitle = L10n.text(roots.isEmpty ? "仅搜索 App" : "全部目录")
-        let details = criteria.confirmationSummary(defaultScope: scopeTitle, sorting: sorting)
+        let details = criteria.confirmationSummary(defaultScope: scopeTitle, sorting: sorting,
+                                                  labels: L10n.folderLabels(for: roots.map(\.path)))
         dialog.informativeText = details
         namingSavedSearch = true
         defer {
@@ -992,13 +990,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return false
         }
         previewHint.isHidden = !showHint
-        if showHint {
+        updatePreviewHint()
+        summary.isHidden = summary.stringValue.isEmpty
+        countRow.isHidden = summary.isHidden && showAllMatches.isHidden && !showHint && indexProgressRow.isHidden
+    }
+
+    private var resultsHaveFocus: Bool {
+        panel.firstResponder === table || panel.firstResponder === previewGrid
+    }
+
+    private func updatePreviewHint() {
+        guard !previewHint.isHidden else { return }
+        if resultsHaveFocus {
             previewHint.stringValue = previewShortcut.matches(.defaultPreview)
                 ? L10n.text("按下空格键预览文件")
                 : L10n.format("按下 %@ 预览文件", previewShortcut.label)
+        } else {
+            previewHint.stringValue = previewShortcut.matches(.defaultPreview)
+                ? L10n.text("将鼠标移到文件上，按空格预览")
+                : L10n.format("将鼠标移到文件上，按 %@ 预览", previewShortcut.label)
         }
-        summary.isHidden = summary.stringValue.isEmpty
-        countRow.isHidden = summary.isHidden && showAllMatches.isHidden && !showHint && indexProgressRow.isHidden
     }
 
     @objc private func resultViewportChanged(_ notification: Notification) {
@@ -1247,11 +1258,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let paths = scopePaths
         if roots.count == 1 { rootScopePath = roots.first?.path }
         let selected = paths.firstIndex(of: rootScopePath) ?? 0
+        let labels = L10n.folderLabels(for: roots.map(\.path))
         let titles = paths.map { path in
-            let name = path.map(L10n.folderName) ?? L10n.text("下载")
+            let name = path.flatMap { labels[$0] } ?? L10n.text("下载")
             return path == nil && !roots.isEmpty ? L10n.text("全部目录") : L10n.format("目录：%@", name)
         }
-        scope.replaceItems(titles + [L10n.text("添加目录…")], selected: selected)
+        scope.replaceItems(titles + [L10n.text("添加目录…")], selected: selected, toolTips: paths)
         scope.toolTip = rootScopePath ?? (roots.isEmpty ? L10n.text("尚未授权目录") : roots.map(\.path).joined(separator: "\n"))
     }
 
@@ -1522,7 +1534,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func handleSearchKey(_ event: NSEvent) -> Bool {
         guard (panel.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
         if previewShortcut.matches(event) { return handlePreviewShortcut(isRepeat: event.isARepeat) }
-        if panel.firstResponder === table || panel.firstResponder === previewGrid,
+        if resultsHaveFocus,
            event.specialKey == .upArrow || event.specialKey == .downArrow ||
            event.specialKey == .leftArrow || event.specialKey == .rightArrow {
             panel.resetPreviewPointerIntent()
@@ -1541,7 +1553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         guard !awaitingReplacement else { return false }
         if let editor = panel.firstResponder as? NSTextView, editor !== field.currentEditor() { return false }
-        let usingResultKeyboard = panel.firstResponder === table || panel.firstResponder === previewGrid
+        let usingResultKeyboard = resultsHaveFocus
         if previewShortcut.matches(LauncherShortcut.defaultPreview) && !usingResultKeyboard && !panel.pointerMovedSinceTyping {
             return false
         }
@@ -1611,7 +1623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             return
         }
         pendingPreviewPath = nil
-        restoreResultFocus = panel.firstResponder === table || panel.firstResponder === previewGrid
+        restoreResultFocus = resultsHaveFocus
         if let row = rows.firstIndex(where: { $0.path == path }) { selectPreviewRow(row) }
         if let previewPanel {
             previewPanel.showFile(url)

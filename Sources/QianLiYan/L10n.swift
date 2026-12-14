@@ -80,6 +80,24 @@ enum L10n {
         return localizedHomeFolders[name] ?? name
     }
 
+    /// Add context only to ambiguous labels, including localized names.
+    static func folderLabels(for paths: [String]) -> [String: String] {
+        var labels: [String: String] = [:]
+        for (name, group) in Dictionary(grouping: Set(paths), by: folderName) {
+            if group.count == 1 {
+                labels[group[0]] = name
+                continue
+            }
+            let parents = Dictionary(grouping: group) { folderName(($0 as NSString).deletingLastPathComponent) }
+            for (parent, siblings) in parents {
+                for path in siblings {
+                    labels[path] = siblings.count > 1 || parent == "/" ? displayPath(path) : parent + "/" + name
+                }
+            }
+        }
+        return labels
+    }
+
     static func displayPath(_ path: String) -> String {
         if path == userHomePath { return "~" }
         return path.hasPrefix(userHomePath + "/") ? "~" + path.dropFirst(userHomePath.count) : path
@@ -135,6 +153,8 @@ enum L10n {
         "请试其他组合键": "Try another shortcut",
         "按下空格键预览文件": "Press Space to preview the file",
         "按下 %@ 预览文件": "Press %@ to preview the file",
+        "将鼠标移到文件上，按空格预览": "Hover over a file and press Space to preview",
+        "将鼠标移到文件上，按 %@ 预览": "Hover over a file and press %@ to preview",
         "无法打开此本地文件": "Could not open this local file",
         "最后一步": "Final step",
         "还剩 1 步": "1 step left",

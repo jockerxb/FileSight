@@ -16,6 +16,8 @@ enum ApplicationCatalog {
         // uses only standard local application locations that macOS exposes to
         // sandboxed launchers without a document-directory grant.
         let roots = [writableRoots[0],
+                     // Safari's /Applications entry can be a hidden symlink on macOS.
+                     URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications", isDirectory: true),
                      URL(fileURLWithPath: "/System/Applications", isDirectory: true),
                      URL(fileURLWithPath: "/System/Library/CoreServices/Applications", isDirectory: true)]
             + writableRoots.dropFirst()
