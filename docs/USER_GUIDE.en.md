@@ -4,16 +4,20 @@
 
 Press `⌘↑` and type an app or file name. If you forget your shortcut, click the eye in the menu bar and choose **Show search**.
 
+**Upgrading to 2.5.0?** FileSight upgrades your local index in the background on first launch. If results look incomplete, check progress in **Settings → Folders**.
+
 ## Search examples
 
 Replace “invoice” with part of a filename. Separate words with spaces to match all of them, in any order. English searches ignore case.
 
+**Need a specific format?** `pdf` finds PDF files and names like “PDF Converter.zip”. Use `.pdf` to limit results to PDFs. Date terms can also match filenames. Use **Filters** for a strict date range.
+
 | Find | Type |
 | --- | --- |
 | Files with both “travel” and “invoice” in their names | `travel invoice` |
-| PDF invoices | `invoice pdf` |
+| PDF invoices | `invoice .pdf` |
 | Invoices modified in March 2026 | `2026-03 invoice` |
-| Invoice PDFs in folders such as “Finance team” | `invoice pdf@finance` |
+| Invoice PDFs in folders such as “Finance team” | `invoice .pdf@finance` |
 | 会议纪要.pdf (meeting minutes) by Pinyin or initials | `huiyijiyao` or `hyjy` |
 
 Dates use the modification time by default. To search by creation date instead, choose **Created** in **Filters**.
@@ -21,9 +25,9 @@ Dates use the modification time by default. To search by creation date instead, 
 ## Folders and filters
 
 - **Search one folder.** Right-click a folder, choose **Search in This Folder**, then enter your keywords. Click × on the folder label to remove the restriction and keep your keywords.
-- **Choose between folders with similar names.** Type `invoice@finance` and pick a path from the suggestions. Put the date and type before `@`, as in `2026-03 invoice pdf@finance`.
+- **Choose between folders with similar names.** Type `invoice@finance` and pick a path from the suggestions. Put the date and type before `@`, as in `2026-03 invoice .pdf@finance`.
 - **Search by format.** `png` also finds names like `PNG tools.zip`. Use `docx` for Word documents or `xlsx` for spreadsheets. Add a leading dot for an exact extension, as in `.png` or `budget .xlsx`.
-- **Find recent PDFs.** Type `invoice pdf`, click **Filters**, choose **Modified** and **Last 7 days**, then click **Apply filters**. You can also set size limits, enter extensions, or select several file types.
+- **Find recent PDFs.** Type `invoice .pdf`, click **Filters**, choose **Modified** and **Last 7 days**, then click **Apply filters**. You can also set size limits, enter extensions, or select several file types.
 - **Find the newest copy.** Change **Name match** to **Modified** and use the arrow to switch the sort order.
 
 ![Three sample invoice PDFs in Downloads with the date, file size, extension, and file type controls expanded](images/guide-filters-en.png)
@@ -56,7 +60,7 @@ Click the clock to the left of the bookmark to see the last 20 files used in Fil
 
 ## Saved searches
 
-For a weekly expense report, search for `invoice pdf` and filter by **Last 7 days**. Click the bookmark beside the search field, choose **Save current search…**, and name it “Recent invoices”.
+For a weekly expense report, search for `invoice .pdf` and filter by **Last 7 days**. Click the bookmark beside the search field, choose **Save current search…**, and name it “Recent invoices”.
 
 Choose that bookmark next week to run the search again. FileSight recalculates the dates and restores your folder, filters, and sort order. **Delete saved search** removes the bookmark and leaves your files in place.
 
