@@ -314,6 +314,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     func applyApplicationCatalog(_ found: [ApplicationEntry]) {
         let previous = applications
         applications = found
+        recentFiles.reconcileApplications(found)
+        if beforeRecent != nil {
+            requestSearch(resetLimit: false)
+            return
+        }
         let query = searchInput
         guard suspendedLocation == nil, !resolvingPath, !query.isEmpty, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
         let parsed = parseSearch()
@@ -874,9 +879,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateSearchDisplay(message: L10n.text("正在查找文件…"), loading: true)
         let allowed = roots.map(\.path)
         let excluded = excludedFolders
+        let catalog = applications
         searchQueue.async { [weak self, token] in
             guard !token.cancelled else { return }
-            let results = RecentFiles.available(entries, roots: allowed, excluded: excluded)
+            let results = RecentFiles.available(entries, roots: allowed, excluded: excluded, applications: catalog)
             DispatchQueue.main.async {
                 guard let self, !token.cancelled, self.beforeRecent != nil else { return }
                 self.displayRecent(results)
@@ -891,9 +897,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         if !recentFiles.enabled { message = L10n.text("已暂停记录，已有记录仍保留") }
         else if results.isEmpty {
             message = L10n.text(recentFiles.entries.isEmpty
-                ? "打开、在访达中显示、复制或拖出文件后，会在这里显示"
-                : "最近使用的文件暂时不可用")
-        } else { message = L10n.fileCount(results.count) }
+                ? "从千里眼启动的 App 和用过的文件会显示在这里"
+                : "最近使用的项目暂时不可用")
+        } else { message = L10n.itemCount(results.count) }
         updateSearchDisplay(message: message)
     }
 
@@ -911,7 +917,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func clearRecent() {
         let dialog = NSAlert()
         dialog.messageText = L10n.text("清空最近使用记录？")
-        dialog.informativeText = L10n.text("只清空千里眼中的使用记录，原文件会保留。")
+        dialog.informativeText = L10n.text("只清空使用记录，保留原文件和 App。")
         dialog.addButton(withTitle: L10n.text("取消"))
         dialog.addButton(withTitle: L10n.text("清空记录")).hasDestructiveAction = true
         showingModal = true
@@ -926,9 +932,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
-    private func recordFiles(_ paths: [String], generation: Int) {
+    private func recordUsage(_ paths: [String], generation: Int, application: Bool = false) {
         guard recentFiles.enabled, recentFiles.generation == generation else { return }
-        recentFiles.record(paths, generation: generation)
+        recentFiles.record(paths, generation: generation, application: application)
         guard beforeRecent != nil else { return }
         let byPath = Dictionary(rows.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         if paths.allSatisfy({ byPath[$0] != nil }) {
@@ -1429,7 +1435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateSearchFooter()
         // Applications always precede file results. Avoid walking all loaded files on every page.
         let shownFiles = rows.count - rows.prefix { if case .application = $0 { return true }; return false }.count
-        moreAvailable = !loading && shownFiles < totalMatches
+        moreAvailable = beforeRecent == nil && !loading && shownFiles < totalMatches
         resizePanel()
         updatePreviewViewport()
     }
@@ -2078,7 +2084,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard !awaitingReplacement, !selection.isEmpty else { return }
         switch FileTransfer.copy(selection, roots: roots.map(\.path), to: .general) {
         case .copied:
-            recordFiles(selection.prefix(RecentFiles.limit).map(\.path), generation: recentFiles.generation)
+            recordUsage(selection.prefix(RecentFiles.limit).map(\.path), generation: recentFiles.generation)
             showCopyConfirmation(selection.count == 1 ? L10n.text("已复制文件") :
                 L10n.format("已复制 %@ 个文件", L10n.number(selection.count)))
         case .unavailable: showTransferError()
@@ -2122,7 +2128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func finishFileDrag(_ operation: NSDragOperation) {
         defer { draggedFiles = nil }
         guard operation.contains(.copy), let drag = draggedFiles else { return }
-        recordFiles(drag.paths, generation: drag.generation)
+        recordUsage(drag.paths, generation: drag.generation)
     }
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
@@ -2168,7 +2174,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         switch result {
         case .application(let entry):
             let configuration = NSWorkspace.OpenConfiguration()
-            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: entry.path), configuration: configuration)
+            let generation = recentFiles.generation
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: entry.path), configuration: configuration) { [weak self] app, error in
+                guard app != nil, error == nil else { return }
+                DispatchQueue.main.async {
+                    self?.recordUsage([entry.path], generation: generation, application: true)
+                }
+            }
             dismissPanel()
         case .file(let entry):
             guard let url = authorizedLocalURL(for: entry.path, directory: entry.kind == "文件夹") else {
@@ -2182,7 +2194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                     guard let self else { return }
                     // Opening the file can deactivate the panel before this completion.
                     if error == nil, entry.kind != "文件夹" {
-                        self.recordFiles([entry.path], generation: generation)
+                        self.recordUsage([entry.path], generation: generation)
                     }
                     guard self.panelTransition == transition else { return }
                     if error == nil { self.dismissPanel() }
@@ -2203,7 +2215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 updateSearchDisplay(message: L10n.text("无法在访达中显示此文件"))
                 return
             }
-            recordFiles([path], generation: generation)
+            recordUsage([path], generation: generation)
         } else if authorizedLocalURL(for: path, directory: true) != nil ||
                     applications.contains(where: { $0.path == path }) {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
@@ -2624,13 +2636,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let identifier = NSUserInterfaceItemIdentifier("result-cell")
         let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? ResultCell ?? ResultCell(frame: .zero)
         cell.identifier = identifier
+        let recentDate = beforeRecent == nil ? nil : recentFiles.entries.first { $0.path == rows[row].path }.map { formatter.string(from: $0.used) }
         switch rows[row] {
         case .application(let entry):
-            cell.showApplication(entry)
+            cell.showApplication(entry, date: recentDate)
         case .file(let entry):
             let detail: String
-            if beforeRecent != nil, let record = recentFiles.entries.first(where: { $0.path == entry.path }) {
-                detail = formatter.string(from: record.used)
+            if let recentDate {
+                detail = recentDate
             } else if order == .size {
                 detail = entry.sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
                     ?? (entry.kind == "文件夹" ? "" : L10n.text("大小未知"))

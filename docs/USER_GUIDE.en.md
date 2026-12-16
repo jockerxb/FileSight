@@ -1,10 +1,10 @@
 # FileSight User Guide
 
-[简体中文](USER_GUIDE.zh-CN.md) · [Install](../README_EN.md#install) · [Examples](#search-examples) · [Folders and filters](#folders-and-filters) · [Working with results](#working-with-results) · [Recent files](#recent-files) · [Saved searches](#saved-searches) · [Shortcuts](#shortcuts) · [Settings](#settings) · [Missing files](#missing-files)
+[简体中文](USER_GUIDE.zh-CN.md) · [Install](../README_EN.md#install) · [Examples](#search-examples) · [Folders and filters](#folders-and-filters) · [Working with results](#working-with-results) · [Recents](#recents) · [Saved searches](#saved-searches) · [Shortcuts](#shortcuts) · [Settings](#settings) · [Missing files](#missing-files)
 
 Press `⌘↑` and type an app or file name. If you forget your shortcut, click the eye in the menu bar and choose **Show search**.
 
-**Upgrading to 2.5.0?** FileSight upgrades your local index in the background on first launch. If results look incomplete, check progress in **Settings → Folders**.
+**Upgrading from 2.4 or earlier?** FileSight upgrades your local index in the background on first launch. If results look incomplete, check progress in **Settings → Folders**.
 
 ## Search examples
 
@@ -50,13 +50,13 @@ If a single English word has no exact matches, FileSight tries swapping adjacent
 - **Copy or drag.** Select local files in the results, press `⌘C` to copy them or drag them together into a compatible app. Press `⌘⇧C` to copy their paths, one per line.
 - **Browse images.** Press Space to preview an image and use the arrow keys to switch files. FileSight preloads adjacent local still images in the background and clears this cache when you close the preview.
 
-## Recent files
+## Recents
 
-Click the clock to the left of the bookmark to see the last 20 files used in FileSight, including each filename, folder, and time of use. Click the clock again or use the back arrow to return to your search. You can also type a new query.
+Click the clock to the left of the bookmark to see up to 20 apps and files used through FileSight, most recent first. Click the clock again or use the back arrow to return to your search. You can also type a new query.
 
-- **What gets recorded?** Opening a file, revealing it in Finder, copying the file, or dragging it out of FileSight moves it to the top. Searches, previews, copied paths, and cancelled drags are skipped.
-- **Remove entries.** Right-click a file and choose **Remove from Recent Files** or use **Clear History** to remove all entries. Your files stay in place.
-- **Pause recording.** Turn off **Record activity** to stop adding entries and keep existing ones. History stays on this Mac. Revoking folder access removes the corresponding entries.
+- **What gets recorded?** Launching an app through FileSight moves it to the top. Opening, revealing, copying or dragging out a file does the same. Searches, previews, copied paths, and cancelled drags are skipped.
+- **Remove entries.** Right-click an app or file and choose **Remove from Recents** or use **Clear History** to remove all entries. Your files stay in place.
+- **Pause recording.** Turn off **Record activity** to stop adding entries and keep existing ones. History stays on this Mac. Revoking folder access removes the corresponding file entries and keeps app entries.
 
 ## Saved searches
 

@@ -42,6 +42,10 @@ enum L10n {
         language == .english && count == 1 ? "1 app" : format("%@ 个应用", number(count))
     }
 
+    static func itemCount(_ count: Int) -> String {
+        language == .english && count == 1 ? "1 item" : format("%@ 个项目", number(count))
+    }
+
     static func fileCount(_ count: Int) -> String {
         language == .english && count == 1 ? "1 file" : format("%@ 个文件", number(count))
     }
@@ -270,6 +274,7 @@ enum L10n {
         " · 拼写近似": " · Similar spelling",
         " · 正在查找文件…": " · Searching files…",
         "%@ 个应用": "%@ apps",
+        "%@ 个项目": "%@ items",
         "%@ 个文件": "%@ files",
         "↑ 最早在前": "↑ Oldest first",
         "↓ 最新在前": "↓ Newest first",
@@ -293,15 +298,15 @@ enum L10n {
         "已复制 %@ 个文件": "Copied %@ files",
         "已复制文件": "File copied",
         "无法在访达中显示此文件": "Could not reveal this file in Finder",
-        "最近使用": "Recent Files",
+        "最近使用": "Recents",
         "清空记录": "Clear History",
         "记录最近使用": "Record activity",
         "已暂停记录，已有记录仍保留": "Recording paused. Previous entries are kept.",
-        "打开、在访达中显示、复制或拖出文件后，会在这里显示": "Open, reveal in Finder, copy or drag out a file to see it here.",
-        "最近使用的文件暂时不可用": "Recent files are currently unavailable",
-        "清空最近使用记录？": "Clear recent files?",
-        "只清空千里眼中的使用记录，原文件会保留。": "This clears FileSight’s history and keeps your files.",
-        "从最近使用中移除": "Remove from Recent Files",
+        "从千里眼启动的 App 和用过的文件会显示在这里": "Apps you launch and files you use in FileSight appear here.",
+        "最近使用的项目暂时不可用": "Recent items are currently unavailable",
+        "清空最近使用记录？": "Clear recent activity?",
+        "只清空使用记录，保留原文件和 App。": "This clears FileSight’s history and keeps your files and apps.",
+        "从最近使用中移除": "Remove from Recents",
         "已选 %@ 项": "%@ selected",
         "文件共 %@": "Files: %@",
         "部分大小未知": "Some sizes unknown",

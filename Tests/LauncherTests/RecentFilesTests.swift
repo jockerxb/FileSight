@@ -11,6 +11,43 @@ final class RecentFilesTests: XCTestCase {
         test(RecentFiles(defaults: defaults), defaults)
     }
 
+    func testMixedRecentsAndLegacyHistory() {
+        withStore { _, defaults in
+            defaults.set(Data(#"[{"path":"/Work/a.pdf","used":0}]"#.utf8), forKey: "filesight.recent-files.v1")
+            let store = RecentFiles(defaults: defaults)
+            let app = ApplicationEntry(name: "Example", path: "/Applications/Example.app", searchableText: "", searchableAliases: [])
+            store.record([app.path], generation: store.generation, application: true)
+            store.record(["/Work/b.pdf"], generation: store.generation)
+            store.record([app.path], generation: store.generation, application: true)
+            let restored = RecentFiles(defaults: defaults)
+            XCTAssertEqual(restored.entries.map(\.path), [app.path, "/Work/b.pdf", "/Work/a.pdf"])
+            restored.retainAuthorized(roots: [], excluded: [])
+            XCTAssertEqual(restored.entries.map(\.path), [app.path])
+            restored.reconcileApplications([])
+            XCTAssertEqual(RecentFiles.available(restored.entries, roots: [], excluded: [], applications: [app]), [.application(app)])
+            XCTAssertTrue(RecentFiles.available(restored.entries, roots: [], excluded: []).isEmpty)
+            restored.reconcileApplications([ApplicationEntry(name: "Other", path: "/Applications/Other.app", searchableText: "", searchableAliases: [])])
+            XCTAssertTrue(restored.entries.isEmpty)
+        }
+    }
+
+    func testMixedLimitAndLateLaunch() {
+        withStore { store, _ in
+            store.record((1...20).map { "/file\($0)" }, generation: store.generation)
+            store.record(["/A.app"], generation: store.generation, application: true)
+            XCTAssertEqual(store.entries.count, 20)
+            XCTAssertEqual(store.entries.last?.path, "/file19")
+            store.remove(["/A.app"])
+            XCTAssertEqual(store.entries.count, 19)
+            let generation = store.generation
+            store.clear()
+            store.record(["/A.app"], generation: generation, application: true)
+            store.enabled = false
+            store.record(["/A.app"], generation: store.generation, application: true)
+            XCTAssertTrue(store.entries.isEmpty)
+        }
+    }
+
     func testOrderLimitAndRestart() {
         withStore { store, defaults in
             let files = (0..<24).map { "/test/\($0).png" }

@@ -5,12 +5,12 @@
 <p align="center"><b>简体中文</b> · <a href="README_EN.md">English</a></p>
 
 <p align="center">
-  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.0/FileSight.zip"><img src="docs/images/filesight-download-zh.png" alt="下载千里眼 macOS 版" width="336"></a>
+  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.1/FileSight.zip"><img src="docs/images/filesight-download-zh.png" alt="下载千里眼 macOS 版" width="336"></a>
 </p>
 
 <p align="center">
   <strong>macOS 13 Ventura 或更新版本 · 仅 Apple 芯片（arm64）</strong> ·
-  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.5.0">v2.5.0 预览版</a>
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.5.1">v2.5.1 预览版</a>
 </p>
 
 <h3 align="center"><a href="docs/USER_GUIDE.zh-CN.md">使用指南 →</a></h3>
@@ -36,14 +36,14 @@
 - **快速预览**　在列表或网格中，把鼠标移到文件上，按空格在右侧预览，用方向键切换文件，再按空格收起。
 - **在目录内搜索**　右键点击结果中的文件夹，选择「在此文件夹中搜索」。
 - **批量复制**　按住 `⌘` 或 `⇧` 多选，拖到其他 App，或按 `⌘⇧C` 一次复制多条路径。
-- **接着找**　列表和网格滚动到底部自动加载。进入子目录后按 `⌘[` 回到上次搜索，点时钟找回最近用过的文件。
+- **接着找**　列表和网格滚动到底部自动加载。进入子目录后按 `⌘[` 回到上次搜索，点时钟找回最近使用的 App 和文件。
 - **定位或打开**　默认按 `↩` 在访达中显示，按 `⇧↩` 直接打开。可在「设置 → 通用」对调这两个操作，也能更改呼出和预览快捷键。
 
 ## 安装
 
 解压 `FileSight.zip`，把「千里眼.app」拖进「应用程序」后打开。
 
-预览版尚未经过 Apple 公证。首次打开如遇「Apple 无法验证」，请先核对[安装包校验值](https://github.com/jockerxb/FileSight/releases/download/v2.5.0/SHA256SUMS)，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
+预览版尚未经过 Apple 公证。首次打开如遇「Apple 无法验证」，请先核对[安装包校验值](https://github.com/jockerxb/FileSight/releases/download/v2.5.1/SHA256SUMS)，再参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
 ![安装千里眼及首次使用实机截图。正常打开后，选择搜索目录并授权，设置快捷键，然后开始搜索。](docs/images/filesight-install-zh.png)
 
@@ -53,7 +53,7 @@
 
 ## 隐私
 
-千里眼只读访问你授权的目录，索引文件名、路径、大小和时间等信息，不搜索文档正文。索引和保存的搜索都留在本机，普通查询不记入历史。「最近使用」默认在本机记录最近 20 个用过的文件，可暂停或清空。[隐私说明](PRIVACY.md)
+千里眼只读访问你授权的目录，索引文件名、路径、大小和时间等信息，不搜索文档正文。索引和保存的搜索都留在本机，普通查询不记入历史。「最近使用」默认在本机记录最近使用的 App 和文件，共 20 项，可暂停或清空。[隐私说明](PRIVACY.md)
 
 <details>
 <summary>本机构建与验证</summary>

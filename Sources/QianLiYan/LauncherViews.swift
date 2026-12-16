@@ -537,13 +537,13 @@ final class ResultCell: NSTableCellView {
         location.setAccessibilityLabel(entry.path)
     }
 
-    func showApplication(_ entry: ApplicationEntry) {
+    func showApplication(_ entry: ApplicationEntry, date: String? = nil) {
         filename.stringValue = entry.name
         let home = LocalFiles.userHome.path
         let parent = (entry.path as NSString).deletingLastPathComponent
         location.stringValue = parent == home ? "~" : parent.hasPrefix(home + "/") ? "~" + parent.dropFirst(home.count) : parent
         kind.stringValue = "APP"
-        detail.stringValue = L10n.text("应用")
+        detail.stringValue = date ?? L10n.text("应用")
         glyph.image = NSWorkspace.shared.icon(forFile: entry.path)
         glyph.setAccessibilityLabel(kind.stringValue)
         toolTip = entry.path

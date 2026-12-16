@@ -5,12 +5,12 @@
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
 <p align="center">
-  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.0/FileSight.zip"><img src="docs/images/filesight-download-en.png" alt="Download FileSight for macOS" width="336"></a>
+  <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.1/FileSight.zip"><img src="docs/images/filesight-download-en.png" alt="Download FileSight for macOS" width="336"></a>
 </p>
 
 <p align="center">
   <strong>macOS 13 Ventura or later · Apple silicon only (arm64)</strong> ·
-  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.5.0">v2.5.0 preview</a>
+  <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.5.1">v2.5.1 preview</a>
 </p>
 
 <h3 align="center"><a href="docs/USER_GUIDE.en.md">User Guide →</a></h3>
@@ -36,14 +36,14 @@ Looking for invoices every week? Search for `invoice .pdf` and apply **Last 7 da
 - **Preview a file.** In list or grid view, hover over a file and press Space to preview it on the right. Use the arrow keys to switch files and press Space again to close the preview.
 - **Search a folder.** Right-click a folder in the results and choose **Search in This Folder**.
 - **Copy in bulk.** Command-click or Shift-click to select files. Drag them into another app or press `⌘⇧C` to copy all their paths.
-- **Pick up where you left off.** Both views load more results as you scroll. Press `⌘[` after searching a subfolder to go back, or click the clock to revisit recent files.
+- **Pick up where you left off.** Both views load more results as you scroll. Press `⌘[` after searching a subfolder to go back, or click the clock to revisit recent apps and files.
 - **Reveal or open.** By default, Return reveals the file in Finder and Shift-Return opens it. Swap these actions or change the search and preview shortcuts in **Settings → General**.
 
 ## Install
 
 Unzip `FileSight.zip`, drag `千里眼.app` to Applications, then open it.
 
-This preview hasn't been notarized by Apple. If macOS can't verify the app on first launch, check the [download checksum](https://github.com/jockerxb/FileSight/releases/download/v2.5.0/SHA256SUMS) and follow [Apple’s instructions](https://support.apple.com/en-us/102445).
+This preview hasn't been notarized by Apple. If macOS can't verify the app on first launch, check the [download checksum](https://github.com/jockerxb/FileSight/releases/download/v2.5.1/SHA256SUMS) and follow [Apple’s instructions](https://support.apple.com/en-us/102445).
 
 ![Install FileSight and follow the three first-run screens to allow folders, set a shortcut, and start searching.](docs/images/filesight-install-en.png)
 
@@ -55,7 +55,7 @@ In **Settings → Advanced**, click **Check for Updates**. If a new version is a
 
 ## Privacy
 
-FileSight uses read-only access to the folders you choose. It indexes filenames, paths, sizes, and dates without searching document contents. The index and saved searches stay on your Mac. Other queries leave no search history. Recent Files keeps the last 20 files you used in FileSight on your Mac by default. You can pause or clear it. [Privacy details (中文)](PRIVACY.md)
+FileSight uses read-only access to the folders you choose. It indexes filenames, paths, sizes, and dates without searching document contents. The index and saved searches stay on your Mac. Other queries leave no search history. By default, Recents stores the last 20 apps and files you used through FileSight on your Mac. You can pause or clear it. [Privacy details (中文)](PRIVACY.md)
 
 <details>
 <summary>Build and test locally</summary>
