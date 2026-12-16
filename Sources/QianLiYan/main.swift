@@ -841,7 +841,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc private func toggleRecent() {
         if beforeRecent != nil { leaveRecent(restore: true); return }
         beforeRecent = currentLocation()
-        field.stringValue = ""
         filtersView.isHidden = true
         hideDirectorySuggestions()
         updateNavigationButtons()

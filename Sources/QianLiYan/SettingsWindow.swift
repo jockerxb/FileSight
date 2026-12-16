@@ -262,7 +262,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         resetUpdate()
 
         let controls: [NSControl] = [languagePicker, fileActionPicker, shortcutValue, previewShortcutValue,
-                                     exclusionsButton, addFolders, updateButton]
+                                     exclusionsButton, addFolders, refreshIndex, updateButton]
         let controlWidth: CGFloat = L10n.language == .english ? 155 : 122
         for control in controls {
             control.widthAnchor.constraint(equalToConstant: controlWidth).isActive = true
@@ -422,7 +422,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         refreshIndex.target = self
         refreshIndex.action = #selector(requestRefresh)
         refreshIndex.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let summary = Self.row([folderCount, refreshIndex, clearDirectoryAuthorization])
+        let summary = Self.row([folderCount, clearDirectoryAuthorization, refreshIndex])
         folderCount.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let divider = NSBox()
         divider.boxType = .separator

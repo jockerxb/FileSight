@@ -52,7 +52,7 @@ If a single English word has no exact matches, FileSight tries swapping adjacent
 
 ## Recents
 
-Click the clock to the left of the bookmark to see up to 20 apps and files used through FileSight, most recent first. Click the clock again or use the back arrow to return to your search. You can also type a new query.
+Click the clock to the left of the bookmark to see up to 20 apps and files used through FileSight, most recent first. Your query stays in the search field. Click the clock again, use the back arrow or press Esc to return to your results. Edit the query to resume searching.
 
 - **What gets recorded?** Launching an app through FileSight moves it to the top. Opening, revealing, copying or dragging out a file does the same. Searches, previews, copied paths, and cancelled drags are skipped.
 - **Remove entries.** Right-click an app or file and choose **Remove from Recents** or use **Clear History** to remove all entries. Your files stay in place.
