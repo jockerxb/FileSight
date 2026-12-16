@@ -59,8 +59,7 @@ for batch in 0..<batches {
     try verify("合同", n/5, repeats: 3)
     try verify("发票", n/10)
     try verify("合同-9999.pdf", 0)
-    try verify("合同-9999.docx", 1)
-    try verify("合同-9999.docx", 1)
+    try verify("合同-9999.docx", 1, repeats: 2)
     try verify("合同@目录1", (0...batch).filter{ String($0).hasPrefix("1") }.count * 200)
     try verify("合同", n/5)
     var cursor: SearchContinuation?

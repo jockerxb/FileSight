@@ -35,6 +35,16 @@ if 'CFBundleIconName' in info:
     if info['CFBundleIconName'] != 'QianLiYan':
         raise SystemExit('应用包的分层图标名称不正确。')
     allowed.add('Contents/Resources/Assets.car')
+trial = info['CFBundleIdentifier'] == 'local.qianliyan.search.transfer-preview.iRY6kt'
+if trial:
+    for lang in ('zh-CN', 'en'):
+        name = f'USER_GUIDE.{lang}.html'
+        relative = 'Contents/Resources/' + name
+        allowed.add(relative)
+        if len(sys.argv) > 2 and (app/relative).read_bytes() != (Path(sys.argv[2])/name).read_bytes():
+            raise SystemExit(f'体验版指南与生成文件不一致：{name}')
+elif len(sys.argv) > 2:
+    raise SystemExit('体验版标识不匹配')
 contents = list(app.rglob('*'))
 actual_files = {p.relative_to(app).as_posix() for p in contents if p.is_file()}
 allowed_directories = {str(parent) for item in allowed for parent in Path(item).parents if str(parent) != '.'}

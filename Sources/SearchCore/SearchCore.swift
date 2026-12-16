@@ -22,7 +22,7 @@ public struct FileEntry: Equatable, Codable {
         sizeBytes = values.isDirectory == true ? nil : values.fileSize.map(Int64.init)
         searchableName = Self.normalize(name)
         searchablePhonetic = Self.phoneticText(name)
-        searchableText = [searchableName, searchablePhonetic].filter { !$0.isEmpty }.joined(separator: " ")
+        searchableText = Self.combinedText(searchableName, searchablePhonetic)
     }
 
     public init(path: String, modified: Date, created: Date, kind: String, sizeBytes: Int64? = nil) {
@@ -34,7 +34,7 @@ public struct FileEntry: Equatable, Codable {
         self.sizeBytes = sizeBytes
         self.searchableName = Self.normalize(name)
         self.searchablePhonetic = Self.phoneticText(name)
-        self.searchableText = [searchableName, searchablePhonetic].filter { !$0.isEmpty }.joined(separator: " ")
+        self.searchableText = Self.combinedText(searchableName, searchablePhonetic)
     }
 
     init(path: String, modified: Date, created: Date, kind: String, sizeBytes: Int64?, searchableName: String,
@@ -69,13 +69,9 @@ public struct FileEntry: Equatable, Codable {
         text.precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: searchLocale)
     }
 
-    /// Original text plus compact Pinyin and Pinyin initials. Only CJK
-    /// characters are transliterated; ordinary Latin filenames keep their
-    /// existing deterministic matching behavior.
-    public static func searchText(_ text: String) -> String {
-        let original = normalize(text)
-        let phonetic = phoneticText(text)
-        return [original, phonetic].filter { !$0.isEmpty }.joined(separator: " ")
+    private static func combinedText(_ name: String, _ phonetic: String) -> String {
+        if phonetic.isEmpty { return name }
+        return name.isEmpty ? phonetic : name + " " + phonetic
     }
 
     public static func phoneticText(_ text: String) -> String {
@@ -129,7 +125,7 @@ public struct FileEntry: Equatable, Codable {
         searchableName = try values.decodeIfPresent(String.self, forKey: .searchableName) ?? Self.normalize(name)
         searchablePhonetic = try values.decodeIfPresent(String.self, forKey: .searchablePhonetic) ?? Self.phoneticText(name)
         searchableText = try values.decodeIfPresent(String.self, forKey: .searchableText) ??
-            [searchableName, searchablePhonetic].filter { !$0.isEmpty }.joined(separator: " ")
+            Self.combinedText(searchableName, searchablePhonetic)
     }
 
     public func encode(to encoder: Encoder) throws {
