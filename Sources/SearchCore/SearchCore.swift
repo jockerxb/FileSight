@@ -27,7 +27,7 @@ public struct FileEntry: Equatable, Codable {
 
     public init(path: String, modified: Date, created: Date, kind: String, sizeBytes: Int64? = nil) {
         self.path = path
-        self.name = URL(fileURLWithPath: path).lastPathComponent
+        self.name = Self.fileName(in: path)
         self.modified = modified
         self.created = created
         self.kind = kind.lowercased()
@@ -40,7 +40,7 @@ public struct FileEntry: Equatable, Codable {
     init(path: String, modified: Date, created: Date, kind: String, sizeBytes: Int64?, searchableName: String,
          searchablePhonetic: String, searchableText: String) {
         self.path = path
-        self.name = URL(fileURLWithPath: path).lastPathComponent
+        self.name = Self.fileName(in: path, matching: searchableName)
         self.modified = modified
         self.created = created
         self.kind = kind
@@ -50,8 +50,23 @@ public struct FileEntry: Equatable, Codable {
         self.searchableText = searchableText
     }
 
+    // Avoid a filesystem probe and autoreleased NSStrings for each indexed path.
+    // Split on the POSIX separator even when a filename starts with a combining mark.
+    private static func fileName(in path: String, matching normalized: String? = nil) -> String {
+        let bytes = path.utf8
+        guard bytes.last != 0x2F, let slash = bytes.lastIndex(of: 0x2F) else {
+            return (path as NSString).lastPathComponent
+        }
+        let suffix = bytes[bytes.index(after: slash)...]
+        // Only share storage for byte-identical names. Preserve case and Unicode spelling.
+        if let normalized, suffix.elementsEqual(normalized.utf8) { return normalized }
+        return String(decoding: suffix, as: UTF8.self)
+    }
+
+    private static let searchLocale = Locale(identifier: "en_US_POSIX")
+
     public static func normalize(_ text: String) -> String {
-        text.precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        text.precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: searchLocale)
     }
 
     /// Original text plus compact Pinyin and Pinyin initials. Only CJK
@@ -64,16 +79,17 @@ public struct FileEntry: Equatable, Codable {
     }
 
     public static func phoneticText(_ text: String) -> String {
-        var syllables: [String] = []
+        guard text.utf8.contains(where: { $0 >= 0x80 }) else { return "" }
+        var compact = "", initials = ""
         for character in text {
             guard let scalar = character.unicodeScalars.first(where: isCJK) else { continue }
             let syllable = PinyinCache.value(for: scalar)
-            if !syllable.isEmpty { syllables.append(syllable) }
+            if let initial = syllable.first {
+                compact += syllable
+                initials.append(initial)
+            }
         }
-        guard !syllables.isEmpty else { return "" }
-        let compact = syllables.joined()
-        let initials = syllables.compactMap(\.first).map(String.init).joined()
-        return [compact, initials].joined(separator: " ")
+        return compact.isEmpty ? "" : compact + " " + initials
     }
 
     private static func isCJK(_ scalar: UnicodeScalar) -> Bool {
@@ -105,7 +121,7 @@ public struct FileEntry: Equatable, Codable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         path = try values.decode(String.self, forKey: .path)
-        name = try values.decodeIfPresent(String.self, forKey: .name) ?? URL(fileURLWithPath: path).lastPathComponent
+        name = try values.decodeIfPresent(String.self, forKey: .name) ?? Self.fileName(in: path)
         modified = try values.decode(Date.self, forKey: .modified)
         created = try values.decode(Date.self, forKey: .created)
         kind = try values.decode(String.self, forKey: .kind)
@@ -190,6 +206,42 @@ final class ScanToken {
     }
 }
 
+// A single timer services independent backoffs. The empty key represents a
+// failed final transaction and can never collide with an absolute path.
+package struct RepairSchedule {
+    private struct Retry {
+        var attempts = 0
+        var deadline: DispatchTime?
+    }
+    private static let delays = [3, 15, 60]
+    private var retries: [String: Retry] = [:]
+
+    package init() {}
+
+    package mutating func reconcile(_ pending: Set<String>, now: DispatchTime = .now()) -> DispatchTime? {
+        retries = retries.filter { pending.contains($0.key) }
+        for path in pending {
+            var retry = retries[path] ?? Retry()
+            if retry.deadline == nil && retry.attempts < Self.delays.count {
+                retry.deadline = now + .seconds(Self.delays[retry.attempts])
+                retries[path] = retry
+            }
+        }
+        return retries.values.compactMap(\.deadline).min()
+    }
+
+    package mutating func takeDue(now: DispatchTime = .now()) -> [String] {
+        let due = retries.compactMap { path, retry in
+            retry.deadline.map { $0 <= now } == true ? path : nil
+        }
+        for path in due {
+            retries[path]?.attempts += 1
+            retries[path]?.deadline = nil
+        }
+        return due
+    }
+}
+
 public final class FileIndex {
     private struct Record {
         let pages: [SearchPage]
@@ -209,9 +261,21 @@ public final class FileIndex {
     private var scanning = false
     private var watchFailed = false
     private var roots: [ScanRoot] = []
-    private var dirty: Set<String> = []
+    // An empty list requires a full reconciliation. A later file event
+    // cannot downgrade a pending directory event.
+    private var dirty: [String: Set<Data>] = [:]
+    // Incremental jobs run serially. Wake a single bounded reconciliation
+    // when FSEvents catches up with what the directory reader already saw.
+    private var waitingForNames: (path: String, signal: DispatchSemaphore)?
+    private static let fileHintLimit = 4096
+    private var hintedFiles = 0
+    private var nextChangeScan = DispatchTime.now()
+    private var nextFileScan = DispatchTime.now()
     private var needsRebuild = false
     private var watcher: FolderEvents?
+    private var watchEnabled = false
+    private var watchGeneration: UInt64 = 0
+    private var committedEventID: UInt64 = 0
     private var token = ScanToken()
     private let workerURL: URL
     private let timeout: TimeInterval
@@ -221,6 +285,45 @@ public final class FileIndex {
     private var initialJobs: [String: (remaining: Int, completed: Int)] = [:]
     private var databaseBuildInProgress = false
     private var databaseWriteFailed = false
+    // Remember the original scope. Only an interrupted recursive job needs
+    // to revisit existing children. Ordinary retries use the directory diff.
+    private var failedWrites: [String: Bool] = [:]
+    private var interruptedScans: [String: Bool] = [:]
+    private var repairs = RepairSchedule()
+    private var repairDeadline: DispatchTime?
+
+    private func resetRepair() {
+        repairs = RepairSchedule()
+        repairDeadline = nil
+        failedWrites.removeAll()
+        interruptedScans.removeAll()
+    }
+
+    // Called under lock after writes drain. Reconcile even when an older
+    // timer exists so removed directories cannot be reintroduced by a retry.
+    private func scheduleRepair(_ current: ScanToken) {
+        guard watchEnabled else { return }
+        var pending = Set(failedWrites.keys).union(interruptedScans.keys)
+        if databaseWriteFailed && failedWrites.isEmpty { pending.insert("") }
+        let next = repairs.reconcile(pending)
+        guard next != repairDeadline else { return }
+        repairDeadline = next
+        guard let deadline = next else { return }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: deadline) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            guard !current.cancelled, self.repairDeadline == deadline else { return }
+            self.repairDeadline = nil
+            // A running scan will reconcile again without consuming an attempt.
+            guard !self.scanning else { return }
+            let due = self.repairs.takeDue()
+            for path in due where !path.isEmpty && self.roots.contains(where: { $0.contains(path) }) {
+                self.dirty[path] = []
+            }
+            if due.contains("") || !self.dirty.isEmpty { self.enqueueChanges(current) }
+        }
+    }
     private var databasePreparationError: String?
 
     public init(workerURL: URL? = nil, timeout: TimeInterval = 15, database: IndexDatabase? = nil) {
@@ -234,6 +337,9 @@ public final class FileIndex {
         return ScanSnapshot(entries: current.pages.flatMap(\.entries), revision: current.revision, scanning: current.scanning,
                             errorCount: current.errorCount, errors: current.errors)
     }
+
+    // Direct path lookups only need to know whether the index changed.
+    package var currentRevision: Int { lock.withLock { revision } }
 
     public func view() -> IndexView {
         let databaseCount = database?.fileCount
@@ -272,6 +378,33 @@ public final class FileIndex {
             completed = (completed ?? 0) + progress.completed
         }
         return completed
+    }
+
+    /// Folder settings need the scan result for each source, without constructing search pages.
+    package struct FolderStatus: Equatable {
+        package let items: Int
+        package let scanning: Bool
+        package let failed: Bool
+        package let watchFailed: Bool
+        package let issues: [String: [String]]
+
+        package func warnings(in root: String) -> [String] {
+            let prefix = root == "/" ? "/" : root + "/"
+            return issues.keys.filter { $0 == root || $0.hasPrefix(prefix) }
+                .sorted().flatMap { issues[$0] ?? [] }
+        }
+    }
+
+    package func folderStatus() -> FolderStatus {
+        let indexed = database?.fileCount
+        lock.lock(); defer { lock.unlock() }
+        var issues = durableErrors
+        let failed = issues.removeValue(forKey: "") != nil || databasePreparationError != nil || databaseWriteFailed
+        if database == nil && errorCount > 0 {
+            for (path, record) in records where !record.errors.isEmpty { issues[path] = record.errors }
+        }
+        return FolderStatus(items: databasePreparationError == nil ? indexed ?? count : 0,
+                            scanning: scanning, failed: failed, watchFailed: watchFailed, issues: issues)
     }
 
     public struct InitialBuildStatus {
@@ -326,10 +459,12 @@ public final class FileIndex {
         lock.lock()
         token.cancel()
         token = ScanToken()
+        resetRepair()
         let previousWatcher = watcher
         watcher = nil
+        watchEnabled = false
         roots = []; records = [:]; cachedPages = []; pagesDirty = false
-        count = 0; errorCount = 0; durableErrors = [:]; dirty = []; needsRebuild = false
+        count = 0; errorCount = 0; durableErrors = [:]; dirty = [:]; hintedFiles = 0; needsRebuild = false
         initialJobs = [:]
         firstFilesHandler = nil
         databasePreparationError = nil
@@ -344,73 +479,174 @@ public final class FileIndex {
         for root in authorizedRoots.sorted(by: { $0.path.count < $1.path.count }) {
             if !selected.contains(where: { $0.contains(root.path) }) { selected.append(root) }
         }
+        // Schema conversion runs on the index queue, outside the lock
+        // used for progress and cancellation from the main thread.
+        let upgrade = Result { try database?.prepareSearchIndex() }
         lock.lock()
         token.cancel()
         let current = ScanToken()
         token = current
+        resetRepair()
         let initialPaths: Set<String>
         databasePreparationError = nil
-        do { initialPaths = try database?.prepareForScan(roots: selected, forceRebuild: forceRebuild) ?? Set(selected.map(\.path)) }
-        catch {
+        do {
+            _ = try upgrade.get()
+            initialPaths = try database?.prepareForScan(roots: selected, forceRebuild: forceRebuild) ?? Set(selected.map(\.path))
+        } catch {
             databasePreparationError = "本地索引错误：" + error.localizedDescription
             initialPaths = []
         }
         let ready = databasePreparationError == nil
-        let restoredErrors = ready ? (try? database?.scanErrors()) ?? [:] : [:]
+        let restored = ready ? try? database?.scanState(restoring: true) : nil
         let checkpoint = ready ? database?.checkpoint ?? 0 : 0
         let currentEventID = FolderEvents.currentEventID
         let previousWatcher = watcher
         watcher = nil
         roots = selected
-        records = [:]; cachedPages = []; pagesDirty = false; count = 0; errorCount = 0; durableErrors = restoredErrors
-        dirty = []; needsRebuild = false; watchFailed = false
-        pendingEventID = checkpoint > 0 ? checkpoint : currentEventID
+        records = [:]; cachedPages = []; pagesDirty = false; count = 0; errorCount = 0; durableErrors = restored?.errors ?? [:]
+        interruptedScans = restored?.interrupted ?? [:]
+        dirty = [:]; hintedFiles = 0; needsRebuild = false; watchFailed = false
+        // Restore pending interruptions even if no new events arrive.
+        // Access warnings are retained without automatically rescanning them.
+        for path in interruptedScans.keys {
+            guard let root = selected.first(where: { $0.contains(path) }),
+                  !initialPaths.contains(root.path) else { continue }
+            dirty[path] = []
+        }
+        nextChangeScan = .now()
+        nextFileScan = .now()
+        watchEnabled = watch && ready && !selected.isEmpty
+        // A completed cache without a checkpoint cannot prove that no
+        // changes were missed while the application was closed.
+        committedEventID = checkpoint == 0 && initialPaths.count == selected.count ? currentEventID : checkpoint
+        pendingEventID = committedEventID
         initialJobs = Dictionary(uniqueKeysWithValues: initialPaths.map { ($0, (remaining: 1, completed: 0)) })
         firstFilesHandler = initialPaths.isEmpty ? nil : onFirstFiles
         databaseBuildInProgress = !initialPaths.isEmpty
         databaseWriteFailed = false
-        scanning = databaseBuildInProgress; revision += 1
+        scanning = databaseBuildInProgress
+        if !databaseBuildInProgress && !dirty.isEmpty { enqueueChanges(current) }
+        revision += 1
         lock.unlock()
         withExtendedLifetime(previousWatcher) {}
         guard ready, !selected.isEmpty else { return }
 
         // Start monitoring before scanning so changes during the initial pass
         // are queued and applied after it finishes.
-        if watch {
-            let events = FolderEvents { [weak self, current] paths, uncertain, eventID in
-                self?.invalidate(paths: paths, uncertain: uncertain, eventID: eventID, token: current)
-            }
-            let since = checkpoint > 0 ? checkpoint : UInt64(kFSEventStreamEventIdSinceNow)
-            let started = events.start(paths: selected.map(\.path), since: since)
-            lock.lock()
-            if !current.cancelled {
-                if started { watcher = events } else { watchFailed = true; revision += 1 }
-            }
-            lock.unlock()
-        }
+        if watch { armWatcher(for: current) }
         if !initialPaths.isEmpty {
             let jobs = selected.filter { initialPaths.contains($0.path) }
                 .map { DirectoryJob(path: $0.path, root: $0, recursive: true) }
             schedule(jobs, token: current, parallelism: 4, initialBuild: true)
+        } else if let database, (try? database.hasPendingCompaction()) == true {
+            DispatchQueue.global(qos: .utility).async {
+                if !current.cancelled { database.compactAfterBuild() }
+            }
         }
     }
 
-    private func invalidate(paths: [String], uncertain: Bool, eventID: UInt64, token current: ScanToken) {
+    // Reconnect without cancelling an in-flight build or discarding its
+    // dirty directories. Replay only from a fully applied checkpoint.
+    package func resumeWatchingAfterWake() {
+        let current = lock.withLock { token }
+        armWatcher(for: current)
+    }
+
+    private func armWatcher(for current: ScanToken) {
         lock.lock()
-        guard !current.cancelled else { lock.unlock(); return }
-        pendingEventID = max(pendingEventID, eventID)
-        if uncertain { needsRebuild = true }
-        for path in paths {
-            if let root = roots.first(where: { $0.contains(path) }) {
-                // File events refer to either a file or a directory. Refresh
-                // its parent listing; new directory identities trigger a walk.
-                dirty.insert(path == root.path ? path : (path as NSString).deletingLastPathComponent)
+        guard watchEnabled, !current.cancelled else { lock.unlock(); return }
+        let paths = roots.map(\.path)
+        let previous = watcher
+        let generation = watchGeneration &+ 1
+        let latest = FolderEvents.currentEventID
+        let gap = committedEventID == 0 || committedEventID > latest
+        let since = gap ? latest : committedEventID
+        let events = FolderEvents { [weak self] paths, uncertain, eventID in
+            self?.invalidate(paths: paths, uncertain: uncertain, eventID: eventID, token: current, generation: generation)
+        }
+        // FSEvents delivers asynchronously. Publish the generation before
+        // allowing callbacks through, and keep the old stream on failure.
+        let started = events.start(paths: paths, since: since > 0 ? since : UInt64(kFSEventStreamEventIdSinceNow), latency: 0.04)
+        if started {
+            watcher = events
+            watchGeneration = generation
+            if gap {
+                committedEventID = latest
+                pendingEventID = latest
+                needsRebuild = true
+                dirty.removeAll(); hintedFiles = 0
+                if !scanning { enqueueChanges(current) }
             }
         }
-        if dirty.count > 4096 { dirty = []; needsRebuild = true }
-        let jobs = scanning ? [] : takePending()
+        let failed = !started && previous == nil
+        if watchFailed != failed { watchFailed = failed; revision += 1 }
         lock.unlock()
-        if !jobs.isEmpty { schedule(jobs, token: current, parallelism: 1) }
+        withExtendedLifetime(previous) {}
+    }
+
+    private func invalidate(paths: [FolderEvents.Change], uncertain: Bool, eventID: UInt64, token current: ScanToken, generation: UInt64) {
+        lock.lock()
+        guard !current.cancelled, generation == watchGeneration else { lock.unlock(); return }
+        pendingEventID = max(pendingEventID, eventID)
+        if uncertain {
+            needsRebuild = true
+            if pendingEventID > FolderEvents.currentEventID { pendingEventID = FolderEvents.currentEventID }
+        }
+        if !needsRebuild {
+            for change in paths {
+                let path = change.path
+                guard let root = roots.first(where: { $0.contains(path) }) else { continue }
+                let parent = path == root.path ? path : (path as NSString).deletingLastPathComponent
+                // Coalesce exact spellings, not Swift's canonically equivalent
+                // strings. Keep a single budget across the batch. An empty set
+                // always wins when the owner needs a complete reconciliation.
+                if dirty[parent]?.isEmpty == true { continue }
+                if database != nil, change.fileOnly, parent != path {
+                    let name = Data((path as NSString).lastPathComponent.utf8)
+                    if dirty[parent]?.contains(name) == true { continue }
+                    if hintedFiles < Self.fileHintLimit {
+                        dirty[parent, default: []].insert(name)
+                        hintedFiles += 1
+                    } else {
+                        hintedFiles -= dirty[parent]?.count ?? 0
+                        dirty[parent] = []
+                    }
+                } else {
+                    hintedFiles -= dirty[parent]?.count ?? 0
+                    dirty[parent] = []
+                }
+                if dirty.count > 4096 { needsRebuild = true; break }
+            }
+        }
+        if needsRebuild { dirty.removeAll(); hintedFiles = 0 }
+        if let waiter = waitingForNames, needsRebuild || dirty[waiter.path] != nil {
+            waiter.signal.signal()
+        }
+        if !scanning && (needsRebuild || !dirty.isEmpty) { enqueueChanges(current) }
+        lock.unlock()
+    }
+
+    // Give related file notifications one short, fixed coalescing window.
+    // Continuous events cannot postpone work indefinitely.
+    // Keep scanning true so no checkpoint can advance past queued changes.
+    private func enqueueChanges(_ current: ScanToken) {
+        scanning = true
+        // A verified file delta reads names only. Pace it independently from
+        // full scans, with one fixed deadline even during a stream of events.
+        let deltasOnly = !needsRebuild && hintedFiles > 0 && dirty.values.allSatisfy { !$0.isEmpty }
+        let deadline = deltasOnly ? max(nextFileScan, .now() + .milliseconds(70)) : nextChangeScan
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: deadline) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            guard !current.cancelled else { self.lock.unlock(); return }
+            let jobs = self.takePending()
+            self.nextFileScan = .now() + .milliseconds(120)
+            if jobs.contains(where: { $0.names.isEmpty }) {
+                self.nextChangeScan = .now() + .milliseconds(650)
+            }
+            self.lock.unlock()
+            self.schedule(jobs, token: current, parallelism: 1)
+        }
     }
 
     // Called with lock held.
@@ -419,13 +655,55 @@ public final class FileIndex {
         if needsRebuild {
             jobs = roots.map { DirectoryJob(path: $0.path, root: $0, recursive: true) }
         } else {
-            jobs = dirty.sorted { $0.count < $1.count }.compactMap { path in
-                roots.first(where: { $0.contains(path) }).map { DirectoryJob(path: path, root: $0, recursive: false) }
+            var trees = Set<String>()
+            jobs = dirty.keys.sorted { $0.count < $1.count }.compactMap { path in
+                guard let root = roots.first(where: { $0.contains(path) }) else { return nil }
+                // The queue deduplicates paths. Let the ancestor enqueue its
+                // descendants so an overlapping shallow event cannot win.
+                if !trees.isEmpty {
+                    var ancestor = path
+                    while ancestor != root.path && ancestor != "/" {
+                        ancestor = (ancestor as NSString).deletingLastPathComponent
+                        if trees.contains(ancestor) { return nil }
+                    }
+                }
+                // A file event can arrive before the retry deadline. Never
+                // allow its narrower scope to consume an unfinished listing.
+                if failedWrites[path] != nil || interruptedScans[path] != nil {
+                    let recursive = failedWrites[path] == true || interruptedScans[path] == true
+                    if recursive { trees.insert(path) }
+                    return DirectoryJob(path: path, root: root, recursive: recursive)
+                }
+                let names = (dirty[path] ?? []).map { String(decoding: $0, as: UTF8.self) }
+                return DirectoryJob(path: path, root: root, recursive: false, names: names)
             }
         }
-        dirty = []; needsRebuild = false
+        dirty = [:]; hintedFiles = 0; needsRebuild = false
         if !jobs.isEmpty { scanning = true; revision += 1 }
         return jobs
+    }
+
+    // Notifications may lag readdir by one delivery interval. Never
+    // advance the checkpoint or hold either the writer or index lock while waiting.
+    private func updatedJob(_ job: DirectoryJob, token current: ScanToken, waitUntil deadline: DispatchTime) -> DirectoryJob? {
+        lock.lock(); defer { lock.unlock() }
+        if !current.cancelled, !needsRebuild, dirty[job.path] == nil, deadline > .now() {
+            let signal = DispatchSemaphore(value: 0)
+            waitingForNames = (job.path, signal)
+            lock.unlock()
+            _ = signal.wait(timeout: deadline)
+            lock.lock()
+            if waitingForNames?.signal === signal { waitingForNames = nil }
+        }
+        guard !current.cancelled, !needsRebuild, let index = dirty.index(forKey: job.path),
+              dirty[index].key.utf8.elementsEqual(job.path.utf8) else { return nil }
+        let incoming = dirty[index].value
+        guard !incoming.isEmpty, incoming.count + job.names.count <= Self.fileHintLimit else { return nil }
+        dirty.remove(at: index)
+        hintedFiles -= incoming.count
+        var updated = job
+        updated.names = incoming.union(job.names.map { Data($0.utf8) }).map { String(decoding: $0, as: UTF8.self) }
+        return updated
     }
 
     private func publishBuildPage(token current: ScanToken, hasFiles: Bool, newRevision: Bool = true) {
@@ -445,13 +723,22 @@ public final class FileIndex {
         var small: [DirectoryListing] = []
         for item in batch {
             guard !current.cancelled else { return }
+            if item.publishedPrefix && item.failed {
+                // The worker stopped before the listing was verified. This
+                // directory was empty before the speculative prefix.
+                try current.withActive {
+                    _ = try database.replaceDirectory(path: item.job.path, entries: [], children: [:], errors: item.errors, interrupted: item.interrupted)
+                }
+                continue
+            }
             guard item.entries.count > 1024 else { small.append(item); continue }
             var seen = Set<String>()
             var first: [FileEntry] = []
-            var rest: [FileEntry] = []
-            for entry in item.entries where seen.insert(entry.path).inserted {
+            var rest: [Int] = []
+            for i in item.entries.indices where seen.insert(item.entries[i].path).inserted {
+                let entry = item.entries[i]
                 if first.count < 256 && entry.kind != "文件夹" { first.append(entry) }
-                else { rest.append(entry) }
+                else { rest.append(i) }
             }
             guard !first.isEmpty else { small.append(item); continue }
             var fresh = false
@@ -460,7 +747,7 @@ public final class FileIndex {
             publishBuildPage(token: current, hasFiles: true)
             for offset in stride(from: 0, to: rest.count, by: 2048) {
                 guard !current.cancelled else { return }
-                let page = rest[offset..<min(offset + 2048, rest.count)]
+                let page = rest[offset..<min(offset + 2048, rest.count)].map { item.entries[$0] }[...]
                 try current.withActive { try database.appendBuildPage(page, to: item.job.path) }
                 publishBuildPage(token: current, hasFiles: false)
             }
@@ -469,6 +756,7 @@ public final class FileIndex {
     }
 
     private func schedule(_ initial: [DirectoryJob], token current: ScanToken, parallelism: Int, initialBuild: Bool = false) {
+        let recovering = lock.withLock { interruptedScans }
         let jobs = DirectoryJobs(initial)
         let group = DispatchGroup()
         for _ in 0..<parallelism {
@@ -478,8 +766,57 @@ public final class FileIndex {
                 defer { session.stop(); group.leave() }
                 var foundFiles = false
                 var firstJob = true
+                func listing(_ job: DirectoryJob) -> DirectoryListing {
+                    guard initialBuild, !foundFiles, let database else { return session.listing(for: job, refreshOwner: !initialBuild) }
+                    return session.listing(for: job) { entries in
+                        // ScanWorker already validates each emitted chunk. Let a
+                        // very large first directory become searchable while
+                        // the rest is still being read. Its root stays pending.
+                        let files = Array(entries.lazy.filter { $0.kind != "文件夹" }.prefix(256))
+                        guard !files.isEmpty, Set(files.map(\.path)).count == files.count else { return false }
+                        var wrote = false
+                        do {
+                            try current.withActive {
+                                wrote = try database.beginFreshDirectory(DirectoryListing(job: job), firstPage: files)
+                            }
+                        } catch { return false } // Normal complete listing retries the write.
+                        if wrote {
+                            foundFiles = true
+                            self.publishBuildPage(token: current, hasFiles: true)
+                        }
+                        return wrote
+                    }
+                }
                 while let job = jobs.next(token: current) {
-                    let first = session.listing(for: job)
+                    if !initialBuild, let database, !job.names.isEmpty,
+                       let changes = session.changes(for: job) {
+                        var outcome = IndexDatabase.DeltaResult.rescan
+                        do {
+                            try current.withActive { outcome = try database.applyChanges(job, changes) }
+                            // A small directory is cheaper to rescan. For larger ones
+                            // limit both the number of reads and total time waiting.
+                            let deadline = (changes.directCount ?? 0) >= 2048
+                                ? DispatchTime.now() + .milliseconds(85) : .now()
+                            var previous = job
+                            for _ in 0..<2 {
+                                guard outcome == .countMismatch,
+                                      let retry = updatedJob(previous, token: current, waitUntil: deadline),
+                                      let merged = session.changes(for: retry) else { break }
+                                try current.withActive { outcome = try database.applyChanges(retry, merged) }
+                                previous = retry
+                            }
+                        } catch {
+                            // The transaction rolled back. Retry through the ordinary
+                            // directory diff, including its checkpoint/error handling.
+                        }
+                        if outcome == .applied {
+                            _ = commit(job: job, entries: [], children: [], identities: [:], errors: [],
+                                       failed: false, databaseFailed: false, databaseChildren: [], token: current)
+                            jobs.complete(children: [])
+                            continue
+                        }
+                    }
+                    let first = listing(job)
                     var batch = [first]
                     // Publish the first files promptly. Afterwards coalesce small
                     // siblings without ever waiting for work that we must enqueue.
@@ -488,7 +825,7 @@ public final class FileIndex {
                         var items = first.entries.count
                         while items < 512, batch.count < 32, ProcessInfo.processInfo.systemUptime < deadline,
                               let next = jobs.next(token: current, wait: false) {
-                            let listing = session.listing(for: next)
+                            let listing = listing(next)
                             batch.append(listing)
                             items += listing.entries.count
                         }
@@ -504,10 +841,13 @@ public final class FileIndex {
                             } else {
                                 try current.withActive {
                                     if first.failed {
-                                        try database.replaceScanErrors(path: job.path, errors: first.errors)
+                                        try database.replaceScanErrors(path: job.path, errors: first.errors, interrupted: first.interrupted,
+                                                                       recursive: job.recursive)
                                     } else {
                                         changed = try database.replaceDirectory(path: job.path, entries: first.entries,
-                                                                                children: first.identities, errors: first.errors)
+                                                                                children: first.identities, errors: first.errors,
+                                                                                directoryDates: first.directoryDates,
+                                                                                resumingTree: recovering[job.path] == true)
                                     }
                                 }
                             }
@@ -537,32 +877,55 @@ public final class FileIndex {
             }
         }
         group.notify(queue: .global(qos: .utility)) { [self] in
-            let refreshedErrors: [String: [String]]?
-            if let database, !current.cancelled { refreshedErrors = try? database.scanErrors() }
-            else { refreshedErrors = nil }
+            var indexFailure: String?
+            if initialBuild, let database {
+                do { try current.withActive { try database.finishBuildIndexes() } }
+                catch { indexFailure = error.localizedDescription }
+            }
+            let state = current.cancelled ? nil : try? database?.scanState(restoring: initialBuild)
+            let refreshedErrors = state?.errors
             lock.lock()
             guard !current.cancelled else { lock.unlock(); return }
+            if let state { interruptedScans = state.interrupted }
             if let refreshedErrors, !databaseWriteFailed { durableErrors = refreshedErrors }
+            if let indexFailure {
+                databaseWriteFailed = true
+                durableErrors[""] = ["本地索引错误：" + indexFailure]
+            }
             if initialBuild { firstFilesHandler = nil }
             scanning = false; revision += 1
-            let pending = takePending()
             let checkpoint = pendingEventID
+            var compact = false
             let wasBuilding = databaseBuildInProgress
-            let databaseValid = !databaseWriteFailed
-            if pending.isEmpty {
+            if needsRebuild || !dirty.isEmpty {
+                enqueueChanges(current)
+            } else {
                 databaseBuildInProgress = false
                 if let database {
                     do {
-                        if databaseValid { try database.finishUpdate(checkpoint: checkpoint, complete: wasBuilding) }
-                        else { try database.invalidateCache() }
+                        if failedWrites.isEmpty && indexFailure == nil {
+                            try database.finishUpdate(checkpoint: checkpoint, complete: wasBuilding || databaseWriteFailed,
+                                                      scheduleCompaction: wasBuilding)
+                            if databaseWriteFailed {
+                                durableErrors = refreshedErrors ?? durableErrors
+                                durableErrors.removeValue(forKey: "")
+                                databaseWriteFailed = false
+                            }
+                            committedEventID = checkpoint
+                            compact = wasBuilding
+                        } else { try database.invalidateCache() }
                     } catch {
+                        databaseWriteFailed = true
                         durableErrors[""] = ["本地索引错误：" + error.localizedDescription]
                         try? database.invalidateCache()
                     }
+                } else {
+                    committedEventID = checkpoint
                 }
+                scheduleRepair(current)
             }
             lock.unlock()
-            if !pending.isEmpty { schedule(pending, token: current, parallelism: 1) }
+            if compact && !current.cancelled { database?.compactAfterBuild() }
         }
     }
 
@@ -575,7 +938,12 @@ public final class FileIndex {
         lock.lock(); defer { lock.unlock() }
         guard !current.cancelled else { return [] }
         if database != nil {
-            if databaseFailed { databaseWriteFailed = true }
+            if databaseFailed {
+                databaseWriteFailed = true
+                failedWrites[job.path] = job.recursive || failedWrites[job.path] == true
+            } else if !failed && job.names.isEmpty {
+                failedWrites.removeValue(forKey: job.path)
+            }
             durableErrors[job.path] = errors.isEmpty ? nil : errors
             revision += 1
             guard !failed, let databaseChildren else { return [] }

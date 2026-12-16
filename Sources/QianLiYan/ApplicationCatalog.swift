@@ -10,7 +10,24 @@ enum ApplicationCatalog {
         LocalFiles.userHome.appendingPathComponent("Applications", isDirectory: true)
     ]
 
+    // Owned by the monitor's serial queue. Discard on file events, language
+    // changes and periodic full reloads, including in-place package edits.
+    struct Cache {
+        fileprivate struct Entry {
+            let modified: Date
+            let identifier: NSObject
+            let app: ApplicationEntry
+        }
+        fileprivate var entries: [String: Entry] = [:]
+        fileprivate var languages: [String] = []
+    }
+
     static func load() -> [ApplicationEntry] {
+        var cache = Cache()
+        return load(reusing: &cache)
+    }
+
+    static func load(reusing cache: inout Cache) -> [ApplicationEntry] {
         let fm = FileManager.default
         // App discovery is independent from the user's file-search scope and
         // uses only standard local application locations that macOS exposes to
@@ -21,7 +38,11 @@ enum ApplicationCatalog {
                      URL(fileURLWithPath: "/System/Applications", isDirectory: true),
                      URL(fileURLWithPath: "/System/Library/CoreServices/Applications", isDirectory: true)]
             + writableRoots.dropFirst()
-        let keys: Set<URLResourceKey> = [.isApplicationKey, .isDirectoryKey, .localizedNameKey]
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileResourceIdentifierKey]
+        var next = Cache()
+        next.languages = Locale.preferredLanguages
+        let reuse = cache.languages == next.languages
+        let localizations = preferredLocalizationKeys()
         var entries: [ApplicationEntry] = []
         var seen = Set<String>()
         for root in roots where fm.fileExists(atPath: root.path) {
@@ -33,10 +54,19 @@ enum ApplicationCatalog {
                 let canonical = url.resolvingSymlinksInPath().standardizedFileURL.path
                 guard seen.insert(canonical).inserted else { continue }
                 let values = try? url.resourceValues(forKeys: keys)
+                let modified = values?.contentModificationDate
+                let identifier = values?.fileResourceIdentifier as? NSObject
+                if reuse, let previous = cache.entries[canonical], let identifier,
+                   previous.modified == modified, previous.identifier.isEqual(identifier),
+                   previous.app.path.utf8.elementsEqual(url.path.utf8) {
+                    next.entries[canonical] = previous
+                    entries.append(previous.app)
+                    continue
+                }
                 let packageName = url.deletingPathExtension().lastPathComponent
-                let resourceName = values?.localizedName.flatMap(Self.withoutAppSuffix)
+                let resourceName = (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName.flatMap(Self.withoutAppSuffix)
                 let bundle = Bundle(url: url)
-                let localizedInfo = Self.localizedInfo(at: url, bundle: bundle)
+                let localizedInfo = Self.localizedInfo(at: url, bundle: bundle, keys: localizations)
                     ?? bundle?.localizedInfoDictionary
                 let name = (localizedInfo?["CFBundleDisplayName"] as? String)
                     ?? (localizedInfo?["CFBundleName"] as? String)
@@ -50,7 +80,8 @@ enum ApplicationCatalog {
                                resourceName, packageName].compactMap { $0 }
                 var searchableAliases: [String] = []
                 var seenAliases = Set<String>()
-                for alias in aliases {
+                var spellings = Set<String>()
+                for alias in aliases where spellings.insert(alias).inserted {
                     let normalized = FileEntry.normalize(alias)
                     if !normalized.isEmpty, seenAliases.insert(normalized).inserted { searchableAliases.append(normalized) }
                     for phonetic in FileEntry.phoneticText(alias).split(whereSeparator: \.isWhitespace).map(String.init)
@@ -58,11 +89,16 @@ enum ApplicationCatalog {
                         searchableAliases.append(phonetic)
                     }
                 }
-                entries.append(ApplicationEntry(name: name, path: url.path,
-                                                searchableText: searchableAliases.joined(separator: " "),
-                                                searchableAliases: searchableAliases))
+                let app = ApplicationEntry(name: name, path: url.path,
+                                           searchableText: searchableAliases.joined(separator: " "),
+                                           searchableAliases: searchableAliases)
+                if let modified, let identifier {
+                    next.entries[canonical] = .init(modified: modified, identifier: identifier, app: app)
+                }
+                entries.append(app)
             }
         }
+        cache = next
         return entries.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.path < $1.path : order == .orderedAscending
@@ -77,11 +113,11 @@ enum ApplicationCatalog {
     /// InfoPlist.loctable. URLResourceValues and Bundle can both return the
     /// English package name when the host app has a different localization set,
     /// so resolve the table against the user's preferred languages directly.
-    private static func localizedInfo(at appURL: URL, bundle: Bundle?) -> [String: Any]? {
+    private static func localizedInfo(at appURL: URL, bundle: Bundle?, keys: [String]) -> [String: Any]? {
         let tableURL = appURL.appendingPathComponent("Contents/Resources/InfoPlist.loctable")
         if let data = try? Data(contentsOf: tableURL),
            let table = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
-            for key in preferredLocalizationKeys() {
+            for key in keys {
                 if let info = table[key] as? [String: Any] { return info }
             }
         }
@@ -90,7 +126,7 @@ enum ApplicationCatalog {
         // <language>.lproj/InfoPlist.strings layout instead of a loctable.
         let available = bundle?.localizations ?? []
         let preferred = Bundle.preferredLocalizations(from: available, forPreferences: Locale.preferredLanguages)
-        let candidates = preferred + preferredLocalizationKeys().flatMap { key in
+        let candidates = preferred + keys.flatMap { key in
             [key, key.replacingOccurrences(of: "_", with: "-")]
         }
         let resources = appURL.appendingPathComponent("Contents/Resources", isDirectory: true)
@@ -143,6 +179,8 @@ final class ApplicationCatalogMonitor {
     private var watcher: FolderEvents?
     private var watchedPaths: [String] = []
     private var refreshScheduled = false
+    private var cache = ApplicationCatalog.Cache()
+    private var lastFullRefresh = -Double.infinity
     private var lastRefresh = -Double.infinity
     private var entries: [ApplicationEntry] = []
 
@@ -159,7 +197,7 @@ final class ApplicationCatalogMonitor {
         }
     }
 
-    private func reload() {
+    private func reload(force: Bool = false) {
         let paths = ApplicationCatalog.writableRoots.filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.path)
         if watcher == nil || paths != watchedPaths {
             let next = FolderEvents { [weak self] _, _, _ in
@@ -169,7 +207,11 @@ final class ApplicationCatalogMonitor {
             watchedPaths = paths
         }
 
-        let found = ApplicationCatalog.load()
+        if force || watcher == nil || ProcessInfo.processInfo.systemUptime - lastFullRefresh >= 300 {
+            cache = ApplicationCatalog.Cache()
+            lastFullRefresh = ProcessInfo.processInfo.systemUptime
+        }
+        let found = ApplicationCatalog.load(reusing: &cache)
         lastRefresh = ProcessInfo.processInfo.systemUptime
         guard found != entries else { return }
         entries = found
@@ -183,7 +225,7 @@ final class ApplicationCatalogMonitor {
             self.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self else { return }
                 self.refreshScheduled = false
-                self.reload()
+                self.reload(force: true)
             }
         }
     }

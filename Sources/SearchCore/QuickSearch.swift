@@ -26,7 +26,7 @@ public enum QuickSearch {
         let x = a.entry, y = b.entry
         switch order {
         case .relevance:
-            if a.rank != b.rank { return ascending ? a.rank < b.rank : a.rank > b.rank }
+            if a.rank != b.rank { return a.rank < b.rank }
             if x.modified != y.modified { return x.modified > y.modified }
         case .modified:
             if x.modified != y.modified { return ascending ? x.modified < y.modified : x.modified > y.modified }
@@ -44,8 +44,9 @@ public enum QuickSearch {
             if x.modified != y.modified { return x.modified > y.modified }
         case .name:
             if x.searchableName != y.searchableName {
-                let comparison = x.searchableName.compare(y.searchableName, options: .numeric)
-                if comparison != .orderedSame { return ascending ? comparison == .orderedAscending : comparison == .orderedDescending }
+                let comparison = FileNameOrder.compare(x.searchableName, y.searchableName)
+                if comparison != 0 { return ascending ? comparison < 0 : comparison > 0 }
+                return x.path.utf8.lexicographicallyPrecedes(y.path.utf8)
             }
         }
         if x.searchableName != y.searchableName { return x.searchableName < y.searchableName }
@@ -87,10 +88,17 @@ public enum QuickSearch {
         if spellingFallback && alternatives.isEmpty {
             return QuickSearchResult(rows: [], total: 0, milliseconds: 0, isComplete: true, typeCounts: nil)
         }
+        let relevance = NameRelevance(needle)
+        let closeKinds = parsed.closeKinds
         let mask = NameFingerprint(words: tokens)
         let words = tokens.map { Array($0.utf8CString) }
-        let visibleKinds = parsed.matchingKinds
-        let candidateKinds = collectTypeCounts ? parsed.matchingKinds(includingSelection: false) : visibleKinds
+        let names = spellingFallback ? [] : [parsed.filenameAlternative].compactMap { $0 } + parsed.scopedNameMatches
+        let nameMatches = names.map { query in
+            let words = FileEntry.normalize(query.text).split(whereSeparator: \.isWhitespace).map(String.init)
+            return (query, words, NameFingerprint(words: words), query.matchingKinds(includingSelection: !collectTypeCounts))
+        }
+        let visibleKinds = parsed.visibleKinds
+        let candidateKinds = parsed.matchingKinds(includingSelection: !collectTypeCounts)
         var typeCounts = collectTypeCounts ? FileTypeCounts() : nil
         var heap: [Match] = []
         heap.reserveCapacity(min(limit, 4096))
@@ -114,19 +122,25 @@ public enum QuickSearch {
                         break pageLoop
                     }
                 }
-                if !spellingFallback && !page.fingerprints[offset].canContain(mask) { continue }
+                let candidate = spellingFallback || page.fingerprints[offset].canContain(mask)
+                if !candidate && nameMatches.isEmpty { continue }
                 let entry = page.entries[offset]
-                guard parsed.matches(entry, kinds: candidateKinds) else { continue }
                 // Both sides are normalized Unicode. UTF-8 literal matching is
                 // equivalent here and avoids Foundation's per-record search
                 // machinery. POSIX filenames cannot contain a NUL byte.
-                let matches = entry.searchableText.withCString { name in
+                let matches = candidate && parsed.matches(entry, kinds: candidateKinds) && entry.searchableText.withCString { name in
                     if spellingFallback {
                         return alternatives.contains { word in word.withUnsafeBufferPointer { strstr(name, $0.baseAddress!) != nil } }
                     }
                     return words.allSatisfy { word in word.withUnsafeBufferPointer { strstr(name, $0.baseAddress!) != nil } }
                 }
-                guard matches else { continue }
+                if !matches {
+                    guard nameMatches.contains(where: { query, words, mask, kinds in
+                        page.fingerprints[offset].canContain(mask) &&
+                        words.allSatisfy { entry.searchableName.contains($0) } &&
+                        query.matches(entry, kinds: kinds)
+                    }) else { continue }
+                }
                 if collectTypeCounts {
                     typeCounts?.add(1, kind: entry.kind)
                     if !visibleKinds.contains(entry.kind) { continue }
@@ -134,11 +148,8 @@ public enum QuickSearch {
                 total += 1
                 let rank: Int
                 if order == .relevance {
-                    if entry.searchableName == needle { rank = 0 }
-                    else if entry.searchableName.hasPrefix(needle) {
-                        rank = entry.searchableName.lastIndex(of: ".").map { entry.searchableName[..<$0] == needle } == true ? 0 : 1
-                    } else if entry.searchableName.contains(needle) { rank = 2 }
-                    else { rank = 3 }
+                    let formatRank = parsed.preferredKind.map { entry.kind == $0 ? 0 : (closeKinds.contains(entry.kind) ? 1 : 2) } ?? 0
+                    rank = formatRank * 1000 + relevance.textRank(entry.searchableName, entry.searchablePhonetic)
                 } else { rank = 0 }
                 let match = Match(entry: entry, rank: rank)
                 if heap.count < limit {

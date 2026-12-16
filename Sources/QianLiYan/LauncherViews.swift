@@ -152,8 +152,12 @@ final class ResultModeControl: NSStackView {
     }
 
     @objc private func selectMode(_ button: NSButton) {
-        guard selectedSegment != button.tag else { return }
-        selectedSegment = button.tag
+        select(button.tag)
+    }
+
+    func select(_ index: Int) {
+        guard buttons.indices.contains(index), selectedSegment != index else { return }
+        selectedSegment = index
         updateTheme(theme)
         onSelection?()
     }
@@ -413,8 +417,8 @@ final class SearchPanel: NSPanel {
 
     func resetPreviewPointerIntent() { pointerMovedSinceTyping = false }
 
-    func resizeKeepingTop(to height: CGFloat) {
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    func resizeKeepingTop(to height: CGFloat, animated: Bool = true) {
+        let reduceMotion = !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !reduceMotion && resizeTarget == height { return }
         stopResizing()
         let startHeight = frame.height
@@ -468,9 +472,23 @@ final class ResultRow: NSTableRowView {
     }
 }
 
+/// File names and grid captions can be reused at a different width.
+final class ResultNameLabel: NSTextField {
+    override var stringValue: String {
+        didSet { needsLayout = true }
+    }
+
+    override func layout() {
+        super.layout()
+        let clipped = bounds.width > 0 && (cell?.cellSize.width ?? 0) > bounds.width
+        let name = clipped ? stringValue : nil
+        if toolTip != name { toolTip = name }
+    }
+}
+
 final class ResultCell: NSTableCellView {
     let glyph = NSImageView()
-    let filename = NSTextField(labelWithString: "")
+    let filename = ResultNameLabel(labelWithString: "")
     let location = NSTextField(labelWithString: "")
     let detail = NSTextField(labelWithString: "")
     let kind = NSTextField(labelWithString: "")

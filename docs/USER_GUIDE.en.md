@@ -1,6 +1,6 @@
 # FileSight User Guide
 
-[简体中文](USER_GUIDE.zh-CN.md) · [Install](../README_EN.md#install) · [Examples](#search-examples) · [Folders and filters](#folders-and-filters) · [Saved searches](#saved-searches) · [Shortcuts](#shortcuts) · [Settings](#settings) · [Missing files](#missing-files)
+[简体中文](USER_GUIDE.zh-CN.md) · [Install](../README_EN.md#install) · [Examples](#search-examples) · [Folders and filters](#folders-and-filters) · [Working with results](#working-with-results) · [Recent files](#recent-files) · [Saved searches](#saved-searches) · [Shortcuts](#shortcuts) · [Settings](#settings) · [Missing files](#missing-files)
 
 Press `⌘↑` and type an app or file name. If you forget your shortcut, click the eye in the menu bar and choose **Show search**.
 
@@ -22,6 +22,7 @@ Dates use the modification time by default. To search by creation date instead, 
 
 - **Search one folder.** Right-click a folder, choose **Search in This Folder**, then enter your keywords. Click × on the folder label to remove the restriction and keep your keywords.
 - **Choose between folders with similar names.** Type `invoice@finance` and pick a path from the suggestions. Put the date and type before `@`, as in `2026-03 invoice pdf@finance`.
+- **Search by format.** `png` also finds names like `PNG tools.zip`. Use `docx` for Word documents or `xlsx` for spreadsheets. Add a leading dot for an exact extension, as in `.png` or `budget .xlsx`.
 - **Find recent PDFs.** Type `invoice pdf`, click **Filters**, choose **Modified** and **Last 7 days**, then click **Apply filters**. You can also set size limits, enter extensions, or select several file types.
 - **Find the newest copy.** Change **Name match** to **Modified** and use the arrow to switch the sort order.
 
@@ -30,11 +31,28 @@ Dates use the modification time by default. To search by creation date instead, 
 <details>
 <summary>Why does the All count differ from the visible results?</summary>
 
-**All** counts matching files and folders. Apps and similar spellings are separate. Results load in batches of 100. Click **Show 100 more** to see the next batch.
+**All** counts matching files and folders. Apps and similar spellings are separate. Both views load up to 100 items at a time. Scroll near the bottom to load more automatically.
 
 If a single English word has no exact matches, FileSight tries swapping adjacent letters. For example, `xcdoe` may return Xcode with a **Similar spelling** label.
 
 </details>
+
+## Working with results
+
+- **Go to a path.** Paste one local path such as `~/Downloads/Meeting notes.pdf`, an absolute path starting with `/`, or a local `file://` URL. Follow the hint at the bottom to reveal the item in Finder. The path must be inside an authorized folder. Exclusions still apply.
+- **Go back.** With a search active, search inside a folder, switch folders, or open a saved search. Click the back arrow at the top left or press `⌘[` to restore the previous search, view, selection, and scroll position. Typing does not add a step for each character.
+- **Browse results.** Scroll near the bottom of the list or grid to load more automatically. Hover over a shortened name to see the full name.
+- **Select multiple files.** Command-click individual items or Shift-click to select a range. The footer shows the selection count and combined file size. Folders and apps count as items only. An indicator appears for missing sizes.
+- **Copy or drag.** Select local files in the results, press `⌘C` to copy them or drag them together into a compatible app. Press `⌘⇧C` to copy their paths, one per line.
+- **Browse images.** Press Space to preview an image and use the arrow keys to switch files. FileSight preloads adjacent local still images in the background and clears this cache when you close the preview.
+
+## Recent files
+
+Click the clock to the left of the bookmark to see the last 20 files used in FileSight, including each filename, folder, and time of use. Click the clock again or use the back arrow to return to your search. You can also type a new query.
+
+- **What gets recorded?** Opening a file, revealing it in Finder, copying the file, or dragging it out of FileSight moves it to the top. Searches, previews, copied paths, and cancelled drags are skipped.
+- **Remove entries.** Right-click a file and choose **Remove from Recent Files** or use **Clear History** to remove all entries. Your files stay in place.
+- **Pause recording.** Turn off **Record activity** to stop adding entries and keep existing ones. History stays on this Mac. Revoking folder access removes the corresponding entries.
 
 ## Saved searches
 
@@ -56,10 +74,12 @@ Click the grid icon at the top right to see image and video thumbnails. Click th
 | Arrow keys while previewing | Switch files |
 | Return or double-click | Reveal a file in Finder or launch an app |
 | Shift-Return | Open a file in its default app |
-| `⌘⇧C` | Copy the full path |
+| `⌘[` | Return to the previous search |
+| `⌘C` | Copy local files selected in the results |
+| `⌘⇧C` | Copy full paths, one per line |
 | Esc | Close the preview first, then hide search |
 
-While typing, use spaces to separate words. To attach a local file, drag it from the list or grid into an app that accepts files.
+While typing, use spaces to separate words.
 
 ## Settings
 
@@ -76,6 +96,6 @@ Click the eye in the menu bar and choose **Settings**. FileSight runs in the men
 1. **Check the scope.** Choose **All folders** and **All**. Clear the filters and remove any date, type, or folder restrictions from the search field.
 2. **Check the name.** FileSight searches filenames. If you remember only the contents, try filtering by folder, file type, and date.
 3. **Check access.** In **Settings → Folders**, check the authorized and excluded folders. External drives need separate access. FileSight skips network volumes and symbolic links. Cloud folders may need to be downloaded first.
-4. **Check indexing.** During the first scan, you can search files already indexed. If a new or renamed file is missing, press `⌘R` in FileSight to refresh or use **Settings → Advanced → View diagnostics**.
+4. **Check indexing.** During the first scan, you can search files already indexed. If a new or renamed file is missing, go to **Settings → Folders** to see the indexed item count. Click **Refresh index** or press `⌘R`. If a folder shows **Some items skipped**, click it to see why.
 
 [Privacy (中文)](../PRIVACY.md) · [Report an issue](https://github.com/jockerxb/FileSight/issues)

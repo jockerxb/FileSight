@@ -1,7 +1,7 @@
 import Foundation
 import SearchCore
 
-enum LauncherResult {
+enum LauncherResult: Equatable {
     case application(ApplicationEntry)
     case file(FileEntry)
 
@@ -10,6 +10,30 @@ enum LauncherResult {
         case .application(let entry): entry.path
         case .file(let entry): entry.path
         }
+    }
+}
+
+/// Use only the current result metadata. Selecting folders must never walk their contents.
+enum SelectionSummary {
+    static func text(rows: [LauncherResult], indexes: IndexSet) -> String {
+        let count = L10n.format("已选 %@ 项", L10n.number(indexes.count))
+        var files = 0
+        var bytes: Int64 = 0
+        var unknown = 0
+        for i in indexes where rows.indices.contains(i) {
+            guard case .file(let file) = rows[i], file.kind != "文件夹" else { continue }
+            files += 1
+            guard let size = file.sizeBytes, size >= 0 else { unknown += 1; continue }
+            let sum = bytes.addingReportingOverflow(size)
+            if sum.overflow { return count + " · " + L10n.text("大小未知") }
+            bytes = sum.partialValue
+        }
+        guard files > 0 else { return count }
+        if unknown > 0 {
+            return count + " · " + L10n.text(unknown == files ? "大小未知" : "部分大小未知")
+        }
+        let size = bytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return count + " · " + (files == indexes.count ? size : L10n.format("文件共 %@", size))
     }
 }
 
@@ -29,6 +53,7 @@ struct SearchRequest {
     let catalog: [ApplicationEntry]
     let apps: [ApplicationEntry]
     let cancellation: SearchCancellation
+    let continuation: SearchContinuation?
 
     enum Update {
         case page(DatabaseSearchResult)
@@ -48,7 +73,8 @@ struct SearchRequest {
                 var shown = apps
                 var approximate = false
                 let counts = try database.searchWithCounts(parsed: parsed, order: order, ascending: ascending,
-                    limit: limit, allowSpellingFallback: apps.isEmpty, cancellation: cancellation) { page in
+                    limit: limit, allowSpellingFallback: apps.isEmpty, cancellation: cancellation,
+                    continuing: continuation) { page in
                     let useFallback = page.rows.isEmpty || page.usedSpellingFallback
                     if useFallback && apps.isEmpty { shown = fallback }
                     approximate = (page.usedSpellingFallback && !page.rows.isEmpty) || (useFallback && !fallback.isEmpty)

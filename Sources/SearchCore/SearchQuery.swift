@@ -23,12 +23,15 @@ public enum FileCategory: String, CaseIterable, Hashable {
     public var indexedKinds: Set<String> {
         switch self {
         case .pdf: ["pdf"]
-        case .word: ["doc", "docx", "rtf", "pages"]
-        case .spreadsheet: ["xls", "xlsx", "csv", "numbers"]
-        case .presentation: ["ppt", "pptx", "key"]
-        case .image: ["jpg", "jpeg", "png", "gif", "heic", "webp", "tiff", "bmp", "svg"]
-        case .video: ["mp4", "mov", "m4v", "avi", "mkv", "webm"]
-        case .audio: ["mp3", "m4a", "wav", "aac", "flac", "ogg"]
+        case .word: ["doc", "docx", "docm", "rtf", "pages", "odt"]
+        case .spreadsheet: ["xls", "xlsx", "xlsm", "xlsb", "csv", "tsv", "numbers", "ods"]
+        case .presentation: ["ppt", "pptx", "pptm", "key", "odp"]
+        case .image: ["jpg", "jpeg", "png", "gif", "heic", "webp", "tif", "tiff", "bmp", "svg",
+                      "heif", "hif", "avif", "jpe", "jfif", "jp2", "jxl", "ico", "icns", "psd", "apng",
+                      "dng", "cr2", "cr3", "nef", "arw", "raf", "rw2", "orf", "raw"]
+        case .video: ["mp4", "mov", "m4v", "avi", "mkv", "webm", "mpg", "mpeg", "mpv", "wmv",
+                      "flv", "3gp", "3g2", "mts", "m2ts", "mxf", "vob", "ogv"]
+        case .audio: ["mp3", "m4a", "wav", "aac", "flac", "ogg", "aiff", "aif", "caf", "opus", "wma", "alac"]
         case .folder: ["文件夹"]
         }
     }
@@ -59,7 +62,7 @@ public enum FileTypeScope: Int, CaseIterable, Codable {
         case .audio: FileCategory.audio.indexedKinds
         case .document:
             Set([FileCategory.pdf, .word, .spreadsheet, .presentation].flatMap(\.indexedKinds))
-                .union(["txt", "md", "markdown", "odt", "ods", "odp", "epub"])
+                .union(["txt", "md", "markdown", "epub"])
         case .code:
             ["swift", "m", "mm", "h", "hpp", "c", "cpp", "rs", "go", "py", "js", "jsx", "ts", "tsx",
              "java", "kt", "cs", "rb", "php", "sh", "zsh", "html", "css", "scss", "sql", "json", "yaml", "yml", "toml", "vue"]
@@ -149,21 +152,67 @@ public struct FileSearchFilters: Equatable, Codable {
     }
 }
 
-public struct ParsedSearchQuery {
+public struct ParsedSearchQuery: Equatable {
     public let rawText: String
-    public let text: String
-    public let categories: Set<FileCategory>
+    public private(set) var text: String
+    public private(set) var categories: Set<FileCategory>
+    public let extensions: Set<String>
+    // Only inferred constraints may be relaxed. Keep the original spelling
+    // (including @ and dates) separate from the text consumed by the parser.
+    private(set) var literalName: String? = nil
+    // Type, date and @scope can each be inferred. Keep the number of
+    // interpretations bounded irrespective of how many words were typed.
+    private struct NameMatch: Equatable {
+        let text: String
+        let keepDate: Bool
+        let keepType: Bool
+    }
+    private var mixedNames: [NameMatch] = []
+    var scopedNameMatches: [Self] {
+        mixedNames.map { match in
+            var query = self
+            query.text = match.text
+            query.literalName = nil
+            query.mixedNames = []
+            if !match.keepType { query.categories = [] }
+            if !match.keepDate { query.date = nil }
+            return query
+        }
+    }
+    var filenameAlternative: Self? {
+        guard let literalName else { return nil }
+        var other = self
+        other.text = literalName
+        other.literalName = nil
+        other.mixedNames = []
+        other.categories = []
+        other.date = nil
+        other.folder = nil
+        return other
+    }
+    var visibleKinds: FileKindFilter { filenameAlternative?.matchingKinds ?? matchingKinds }
+    // Ranking hints only. They must never restrict candidates or type counts.
+    let preferredKind: String?
+    var closeKinds: [String] {
+        switch preferredKind {
+        case "xls", "xlsx", "xlsm", "xlsb": return ["xls", "xlsx", "xlsm", "xlsb"]
+        case "doc", "docx", "docm": return ["doc", "docx", "docm"]
+        case "ppt", "pptx", "pptm": return ["ppt", "pptx", "pptm"]
+        default: return []
+        }
+    }
+    public var hasTypeTokens: Bool { !categories.isEmpty || !extensions.isEmpty }
     public let typeScope: FileTypeScope
-    public let date: FileDateFilter?
+    public private(set) var date: FileDateFilter?
     public let withoutCategories: String
     public let withoutDate: String
-    public let folder: String?
+    public private(set) var folder: String?
     public let withoutFolder: String
     public let filters: FileSearchFilters
     public private(set) var exactDirectories: [String]
     let excludedFolders: [String]
 
-    public var hasFilters: Bool { !categories.isEmpty || typeScope != .all || date != nil || folder != nil || !filters.isEmpty || !exactDirectories.isEmpty }
+    public var hasFilters: Bool { hasTypeTokens || typeScope != .all || date != nil || folder != nil || !filters.isEmpty || !exactDirectories.isEmpty }
     var matchingKinds: FileKindFilter { matchingKinds(includingSelection: true) }
     var dateFilters: [FileDateFilter] { [date, filters.date].compactMap { $0 } }
 
@@ -178,6 +227,7 @@ public struct ParsedSearchQuery {
             if typeScope == .other { filter.excluded.formUnion(FileTypeScope.classifiedKinds) }
             else if let kinds = typeScope.indexedKinds { filter.restrict(to: kinds) }
         }
+        if !extensions.isEmpty { filter.restrict(to: extensions) }
         if !categories.isEmpty { filter.restrict(to: Set(categories.flatMap(\.indexedKinds))) }
         if !filters.extensions.isEmpty { filter.restrict(to: filters.extensions.subtracting(FileCategory.folder.indexedKinds)) }
         return filter
@@ -203,17 +253,23 @@ public struct ParsedSearchQuery {
     }
 
     public var categoryTitle: String {
-        FileCategory.allCases.filter(categories.contains).map(\.title).joined(separator: "、")
+        (FileCategory.allCases.filter(categories.contains).map(\.title) + extensions.sorted().map { $0.uppercased() }).joined(separator: "、")
     }
 
     public static func parse(_ raw: String, now: Date = Date(), calendar original: Calendar = .current,
                              excludedFolders: [String] = [], typeScope: FileTypeScope = .all,
                              filters: FileSearchFilters = .init(), exactDirectories: [String] = []) -> Self {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let scope = splitFolderQuery(trimmed)
-        let prepared = insertDateBoundary(in: scope?.text ?? trimmed)
+        let quoted = trimmed.count > 2 && trimmed.first == "\"" && trimmed.last == "\""
+        let scope = quoted || looksLikeFilename(trimmed) ? nil : splitFolderQuery(trimmed)
+        let name = scope?.text ?? trimmed
+        let literal = quoted || looksLikeFilename(name)
+        let prepared = quoted ? String(trimmed.dropFirst().dropLast()) : (literal ? name : insertDateBoundary(in: name))
         let tokens = prepared.split(whereSeparator: \.isWhitespace).map(String.init)
         var categories = Set<FileCategory>()
+        var extensions = Set<String>()
+        var preferredKind: String?
+        var explicitIndices = Set<Int>()
         var categoryIndices = Set<Int>()
         var dateIndex: Int?
         var dateFilter: FileDateFilter?
@@ -223,6 +279,13 @@ public struct ParsedSearchQuery {
         filters.date = filters.date?.resolved(on: now, calendar: calendar)
 
         for (index, token) in tokens.enumerated() {
+            if literal { filename.append(token); continue }
+            let kind = token.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            // Bare words retain filename or family matching. A leading dot opts into an exact type.
+            if token.hasPrefix(".") && (Self.exactExtensions.contains(kind) || FileTypeScope.classifiedKinds.contains(kind)) {
+                extensions.insert(kind); explicitIndices.insert(index); categoryIndices.insert(index); continue
+            }
+            if exactExtensions.contains(token.lowercased()) { preferredKind = kind }
             if let category = category(for: token) {
                 categories.insert(category); categoryIndices.insert(index); continue
             }
@@ -233,17 +296,61 @@ public struct ParsedSearchQuery {
         }
 
         func joining(excluding: Set<Int>) -> String {
+            if literal { return trimmed }
             let remaining = tokens.indices.filter { !excluding.contains($0) }.map { tokens[$0] }.joined(separator: " ")
             return scope.map { remaining + "@" + $0.folder } ?? remaining
         }
         var dateSet = Set<Int>()
         if let dateIndex { dateSet.insert(dateIndex) }
-        return Self(rawText: prepared, text: filename.joined(separator: " "), categories: categories, typeScope: typeScope, date: dateFilter,
+        var parsed = Self(rawText: prepared, text: literal ? prepared : filename.joined(separator: " "), categories: categories, extensions: extensions, preferredKind: preferredKind, typeScope: typeScope, date: dateFilter,
                     withoutCategories: joining(excluding: categoryIndices), withoutDate: joining(excluding: dateSet),
-                    folder: scope?.folder, withoutFolder: tokens.joined(separator: " "),
+                    folder: scope?.folder, withoutFolder: literal ? (scope == nil ? trimmed : name) : tokens.joined(separator: " "),
                     filters: filters, exactDirectories: exactDirectories,
                     excludedFolders: Self.cleanFolderNames(excludedFolders))
+        if !quoted && (!categories.isEmpty || dateFilter != nil || scope != nil) {
+            let raw = explicitIndices.isEmpty ? trimmed : joining(excluding: explicitIndices)
+            if !raw.isEmpty && !raw.contains("\0") { parsed.literalName = raw }
+        }
+        if parsed.literalName != nil {
+            func addName(excluding indices: Set<Int>, keepDate: Bool = false, keepType: Bool = false) {
+                let words = tokens.indices.filter { !indices.contains($0) }.map { tokens[$0] }
+                guard !words.isEmpty else { return }
+                parsed.mixedNames.append(NameMatch(text: words.joined(separator: " "), keepDate: keepDate, keepType: keepType))
+            }
+            if scope != nil && (!categories.isEmpty || dateFilter != nil) {
+                addName(excluding: explicitIndices)
+            }
+            if dateFilter != nil && !categories.isEmpty {
+                addName(excluding: dateSet.union(explicitIndices), keepDate: true)
+                addName(excluding: categoryIndices, keepType: true)
+            }
+        }
+        return parsed
     }
+
+    // A pasted basename can contain dates, type words and @. The suggestions UI
+    // must interpret the separator in exactly the same way as both search engines.
+    private static func looksLikeFilename(_ value: String) -> Bool {
+        guard let dot = value.lastIndex(of: "."), dot != value.startIndex,
+              !value[value.index(before: dot)].isWhitespace else { return false }
+        let suffix = value[value.index(after: dot)...]
+        return (1...16).contains(suffix.count) && suffix.first?.isLetter == true &&
+            suffix.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
+
+    public static func directoryFragment(in raw: String) -> String? {
+        let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !looksLikeFilename(query), !query.hasPrefix("\""),
+              let separator = query.firstIndex(where: { $0 == "@" || $0 == "＠" }) else { return nil }
+        let tail = query[query.index(after: separator)...].trimmingCharacters(in: .whitespaces)
+        return tail.hasPrefix("\"") || tail.contains("/") ? nil : tail
+    }
+
+    private static let exactExtensions: Set<String> = [
+        "doc", "docx", "docm", "odt", "xls", "xlsx", "xlsm", "xlsb", "csv", "tsv", "ods",
+        "ppt", "pptx", "pptm", "odp", "jpg", "jpeg", "png", "heic", "heif", "tif", "tiff",
+        "avif", "webp", "gif", "mp4", "mov", "mkv", "mp3", "wav", "txt", "zip"
+    ]
 
     private static func splitFolderQuery(_ query: String) -> (text: String, folder: String)? {
         guard let separator = query.firstIndex(where: { $0 == "@" || $0 == "＠" }) else { return nil }
@@ -286,6 +393,10 @@ public struct ParsedSearchQuery {
 
     static func pathContainsFolder(_ path: String, _ folder: String, partial: Bool = false) -> Bool {
         let needle = folder.lowercased()
+        // A nonempty @ fragment cannot cross a path separator.
+        if partial && !needle.isEmpty && !needle.contains("/") {
+            return path.lowercased().contains(needle)
+        }
         return path.split(separator: "/").contains {
             let name = $0.lowercased()
             return partial ? name.contains(needle) : name == needle

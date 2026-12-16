@@ -6,6 +6,11 @@ func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
     if !condition() { throw NSError(domain: "Verification", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
 }
 
+for name in ["发票 #1.pdf", "👩🏽‍💻.png", "合同@2x.jpg", "a%2Fb.txt", "e\u{301}.md", "\u{301}x", ".env"] {
+    let entry = FileEntry(path: "/test/" + name, modified: .now, created: .now, kind: "txt")
+    try require(entry.name.utf8.elementsEqual(name.utf8), "文件名提取改变了原始字节")
+}
+
 let fm = FileManager.default
 let root = FileIndex.canonicalRoot(fm.temporaryDirectory).appendingPathComponent("qianliyan-verification-\(UUID().uuidString)")
 try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -88,7 +93,11 @@ for line in sys.stdin:
     path = req['path']
     name = os.path.basename(path)
     if name.startswith('blocked'):
-        time.sleep(10)
+        # Reset the inactivity clock after interpreter startup. Record entry
+        # so a timeout during launch cannot pass as a blocked filesystem call.
+        open(path + '.entered', 'w').close()
+        print(json.dumps({'entries': [], 'directories': [], 'errors': [], 'done': False}), flush=True)
+        time.sleep(20)
     reply = {'entries': [], 'directories': [], 'errors': [], 'done': True}
     if req['includeRoot']:
         reply['directories'] = [path + '/blocked' + str(n) for n in range(4)] + [path + '/healthy']
@@ -98,14 +107,25 @@ for line in sys.stdin:
 """
 try Data(script.utf8).write(to: fakeWorker)
 try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeWorker.path)
-let isolated = FileIndex(workerURL: fakeWorker, timeout: 0.8)
-let started = Date()
+let scanTimeout: TimeInterval = 3
+let isolated = FileIndex(workerURL: fakeWorker, timeout: scanTimeout)
+let started = ProcessInfo.processInfo.systemUptime
 isolated.start(roots: [root])
-while isolated.snapshot().scanning && Date().timeIntervalSince(started) < 8 { Thread.sleep(forTimeInterval: 0.02) }
-try require(!isolated.snapshot().scanning, "所有 worker 阻塞后未结束")
-try require(isolated.snapshot().errorCount == 4, "未明确上报四个超时目录：\(isolated.snapshot().errors)")
-try require(isolated.snapshot().entries.contains(where: { $0.name == "恢复验收.txt" }), "超时目录阻止了其余目录扫描")
-try require(Date().timeIntervalSince(started) < 8, "超时隔离没有生效")
+while isolated.snapshot().scanning && ProcessInfo.processInfo.systemUptime - started < 12 { Thread.sleep(forTimeInterval: 0.02) }
+let isolatedResult = isolated.snapshot()
+try require(!isolatedResult.scanning, "所有 worker 阻塞后未结束")
+try require(isolatedResult.errorCount == 4, "预期四个扫描错误：\(isolatedResult.errors)")
+for n in 0..<4 {
+    let path = root.appendingPathComponent("blocked\(n)").path
+    try require(fm.fileExists(atPath: path + ".entered"),
+                "模拟进程未进入阻塞目录 \(n)，请检查测试进程启动")
+    // Early worker exits also produce one error per directory.
+    let prefix = "\(path)：目录访问超过 \(Int(scanTimeout)) 秒没有响应"
+    try require(isolatedResult.errors.contains { $0.hasPrefix(prefix) },
+                "阻塞目录 \(n) 未报告超时：\(isolatedResult.errors)")
+}
+try require(isolatedResult.entries.contains(where: { $0.name == "恢复验收.txt" }), "超时目录阻止了其余目录扫描")
+try require(ProcessInfo.processInfo.systemUptime - started < 12, "超时隔离没有生效")
 print("PASS：1207 个匹配文件、同名/隐藏/package、8 种排序、Unicode、刷新、取消、访问错误、四路阻塞隔离与 worker 重启均通过")
 
 // Reproduce the audit: an intermediate component is swapped for a link
@@ -193,6 +213,23 @@ try waitFor("删除目录后索引仍有残留") { snapshot in
     !snapshot.entries.contains { $0.path == moved.path || $0.path == nested.path } &&
         snapshot.entries.contains { $0.path == untouched.path }
 }
+// Changes across successive event deliveries must be coalesced without
+// postponing the final state or reviving a superseded watch.
+for i in 0..<24 {
+    let target = right.appendingPathComponent("burst-\(i).txt")
+    try Data().write(to: target)
+    if i.isMultiple(of: 2) { try fm.removeItem(at: target) }
+    if i == 8 || i == 17 { watching.resumeWatchingAfterWake() }
+    Thread.sleep(forTimeInterval: 0.04)
+}
+let expectedBurst = Set(stride(from: 1, to: 24, by: 2).map { "burst-\($0).txt" })
+try waitFor("突发变动后结果未收敛") { snapshot in
+    !snapshot.scanning && Set(snapshot.entries.map(\.name).filter { $0.hasPrefix("burst-") }) == expectedBurst
+}
+try Data().write(to: right.appendingPathComponent("late.txt"))
+Thread.sleep(forTimeInterval: 0.25)
 watching.start(roots: [])
+watching.resumeWatchingAfterWake()
+Thread.sleep(forTimeInterval: 0.75)
 try require(watching.snapshot().entries.isEmpty, "撤换范围后结果未清空")
 print("PASS：拒绝父目录符号链接替换；真实文件事件自动处理改名、移动、新目录、修改与删除。")

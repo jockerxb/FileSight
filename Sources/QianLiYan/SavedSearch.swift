@@ -14,10 +14,8 @@ struct SavedSearch: Codable {
         func isAuthorized(in roots: [ScanRoot]) -> Bool {
             if let rootPath, !roots.contains(where: { $0.path == rootPath }) { return false }
             guard let folderPath else { return true }
-            return roots.contains { root in
-                (rootPath == nil || rootPath == root.path) &&
-                    (folderPath == root.path || folderPath.hasPrefix(root.path == "/" ? "/" : root.path + "/"))
-            }
+            guard let root = ScanRoot.covering(folderPath, in: roots, preferring: rootPath) else { return false }
+            return rootPath == nil || root.path == rootPath
         }
 
         func matches(_ other: Self) -> Bool {
@@ -61,8 +59,8 @@ struct SavedSearch: Codable {
             var parts: [String] = []
             if let folder = parsed.folder { parts.append(L10n.format("目录含 %@", folder)) }
             if type != .all { parts.append(L10n.text(type.title)) }
-            if !parsed.categories.isEmpty {
-                parts.append(FileCategory.allCases.filter(parsed.categories.contains).map { L10n.text($0.title) }.joined(separator: ", "))
+            if parsed.hasTypeTokens {
+                parts.append(L10n.typeLabels(parsed).joined(separator: ", "))
             }
             if let date = parsed.date { parts.append(L10n.dateFilterTitle(date)) }
             var advanced = filters

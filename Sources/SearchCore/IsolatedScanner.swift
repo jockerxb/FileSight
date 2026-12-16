@@ -64,7 +64,7 @@ public struct ScanRoot {
         self.bookmark = bookmark
     }
 
-    func contains(_ candidate: String) -> Bool {
+    package func contains(_ candidate: String) -> Bool {
         candidate == path || candidate.hasPrefix(path == "/" ? "/" : path + "/")
     }
 }
@@ -74,6 +74,8 @@ public struct ScanRequest: Codable {
     public var includeRoot: Bool
     var rootPath: String
     var rootIdentity: DirectoryIdentity?
+    var names: [String]?
+    var refreshOwner: Bool?
 
     init(path: String, root: ScanRoot) {
         self.path = path; includeRoot = path == root.path
@@ -88,6 +90,15 @@ public struct ScanResponse: Codable {
     public var done: Bool = false
     var identities: [String: DirectoryIdentity]? = nil
     var failed: Bool? = nil
+    var owner: DirectoryIdentity?
+    var directCount: Int?
+    var directoryDates: DirectoryDates?
+}
+
+package struct DirectoryDates: Codable {
+    let identity: DirectoryIdentity
+    let modified: Date
+    let created: Date
 }
 
 public enum DirectoryScanner {
@@ -168,6 +179,10 @@ public enum DirectoryScanner {
             guard duplicate >= 0 else { throw lastError() }
             guard let directory = fdopendir(duplicate) else { let error = lastError(); close(duplicate); throw error }
             defer { closedir(directory) }
+            // Still read directory names to obtain exact filesystem spelling
+            // and verify cardinality, but stat/encode only the changed files.
+            let wanted = request.names.map { Set($0.map { Data($0.utf8) }) }
+            var directCount = 0
             var last = ProcessInfo.processInfo.systemUptime
             while true {
                 errno = 0
@@ -178,9 +193,15 @@ public enum DirectoryScanner {
                 let length = Int(item.pointee.d_namlen)
                 let name = withUnsafeBytes(of: &item.pointee.d_name) { String(bytes: $0.prefix(length), encoding: .utf8) }
                 guard let name, name != ".", name != ".." else { continue }
+                directCount += 1
+                if let wanted, !wanted.contains(Data(name.utf8)) { continue }
                 let path = (request.path == "/" ? "/" : request.path + "/") + name
                 var child = stat()
                 if fstatat(descriptor, name, &child, AT_SYMLINK_NOFOLLOW) == 0 {
+                    if wanted != nil && child.st_mode & S_IFMT != S_IFREG {
+                        try emit(ScanResponse(done: true))
+                        return
+                    }
                     batch.entries.append(entry(path, child))
                     if child.st_mode & S_IFMT == S_IFDIR {
                         if child.st_dev != identity.device {
@@ -196,12 +217,20 @@ public enum DirectoryScanner {
                 } else if errno != ENOENT {
                     batch.errors.append("\(path)：\(lastError().localizedDescription)")
                 }
-                if batch.entries.count + batch.errors.count >= 512 || ProcessInfo.processInfo.systemUptime - last >= 0.4 {
+                if wanted == nil && (batch.entries.count + batch.errors.count >= 512 || ProcessInfo.processInfo.systemUptime - last >= 0.4) {
                     try verifyLocation()
                     try emit(batch); batch = ScanResponse(); last = ProcessInfo.processInfo.systemUptime
                 }
             }
             try verifyLocation()
+            if !request.includeRoot && (request.refreshOwner == true || wanted != nil) {
+                batch.directoryDates = DirectoryDates(identity: DirectoryIdentity(metadata),
+                    modified: timestamp(metadata.st_mtimespec), created: timestamp(metadata.st_birthtimespec))
+            }
+            if wanted != nil {
+                batch.owner = DirectoryIdentity(metadata)
+                batch.directCount = directCount
+            }
             batch.done = true
             try emit(batch)
         } catch let error as POSIXError where request.path != request.rootPath &&
@@ -217,7 +246,12 @@ public enum DirectoryScanner {
     }
 }
 
-struct DirectoryJob { let path: String; let root: ScanRoot; let recursive: Bool }
+struct DirectoryJob {
+    let path: String
+    let root: ScanRoot
+    let recursive: Bool
+    var names: [String] = []
+}
 
 struct DirectoryListing {
     let job: DirectoryJob
@@ -226,6 +260,9 @@ struct DirectoryListing {
     var identities: [String: DirectoryIdentity] = [:]
     var errors: [String] = []
     var failed = false
+    var publishedPrefix = false
+    var interrupted = false
+    var directoryDates: DirectoryDates?
 }
 
 final class DirectoryJobs {
@@ -278,10 +315,28 @@ final class ScanWorkerSession {
         process = child; input = stdinPipe.fileHandleForWriting; output = stdoutPipe.fileHandleForReading
     }
 
-    func listing(for job: DirectoryJob) -> DirectoryListing {
+    func changes(for job: DirectoryJob) -> ScanResponse? {
+        var request = ScanRequest(path: job.path, root: job.root)
+        request.names = job.names
+        var changes: ScanResponse?
+        do {
+            try scan(request) { response in
+                if response.done && response.owner != nil && response.errors.isEmpty { changes = response }
+            }
+        } catch { return nil }
+        return changes
+    }
+
+    func listing(for job: DirectoryJob, refreshOwner: Bool = false, publish: (([FileEntry]) -> Bool)? = nil) -> DirectoryListing {
         var result = DirectoryListing(job: job)
         do {
-            try scan(ScanRequest(path: job.path, root: job.root)) { response in
+            var request = ScanRequest(path: job.path, root: job.root)
+            if refreshOwner { request.refreshOwner = true }
+            try scan(request) { response in
+                if response.done { result.directoryDates = response.directoryDates }
+                if !response.done, result.entries.isEmpty, let publish {
+                    result.publishedPrefix = publish(response.entries)
+                }
                 result.entries.append(contentsOf: response.entries)
                 result.children.formUnion(response.directories)
                 result.identities.merge(response.identities ?? [:]) { _, new in new }
@@ -291,8 +346,11 @@ final class ScanWorkerSession {
         } catch {
             result.errors.append("\(job.path)：\(error.localizedDescription)")
             result.failed = true
+            result.interrupted = true
         }
-        if result.failed { return DirectoryListing(job: job, errors: result.errors, failed: true) }
+        if result.failed {
+            return DirectoryListing(job: job, errors: result.errors, failed: true, publishedPrefix: result.publishedPrefix, interrupted: result.interrupted)
+        }
         return result
     }
 

@@ -9,6 +9,16 @@ final class PreviewGrid: NSCollectionView {
     private static let sideInset: CGFloat = 5
     private var viewportSize: NSSize?
     var onOpen: (() -> Void)?
+    var onSelectionChanged: (() -> Void)?
+
+    // AppKit skips delegate notifications for programmatic selection, including
+    // right-click, preview navigation and restoring a previous search.
+    override var selectionIndexPaths: Set<IndexPath> {
+        didSet { if oldValue != selectionIndexPaths { onSelectionChanged?() } }
+    }
+    var onCopyFiles: (() -> Void)?
+
+    @objc func copy(_ sender: Any?) { onCopyFiles?() }
 
     func configureLayout() {
         let layout = NSCollectionViewFlowLayout()
@@ -46,7 +56,7 @@ final class PreviewGrid: NSCollectionView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let item = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return nil }
-        selectionIndexPaths = [item]
+        if !selectionIndexPaths.contains(item) { selectionIndexPaths = [item] }
         return menu
     }
 }
@@ -54,7 +64,7 @@ final class PreviewGrid: NSCollectionView {
 final class PreviewCard: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("PreviewCard")
     private let thumbnail = NSImageView()
-    private let caption = NSTextField(labelWithString: "")
+    private let caption = ResultNameLabel(labelWithString: "")
     private static let checks = DispatchQueue(label: "filesight.thumbnail-checks", qos: .userInitiated)
     private static let active = NSHashTable<PreviewCard>.weakObjects()
     private static let cache: NSCache<NSString, NSImage> = {
@@ -102,9 +112,16 @@ final class PreviewCard: NSCollectionViewItem {
         cancelThumbnail()
         Self.active.remove(self)
         thumbnail.image = nil
+        caption.toolTip = nil
+        view.toolTip = nil
     }
 
     deinit { cancelThumbnail() }
+
+    // Keep displayed images intact while releasing offscreen thumbnails.
+    static func releaseCachedThumbnails() {
+        cache.removeAllObjects()
+    }
 
     static func clearThumbnails() {
         for card in active.allObjects {
@@ -112,7 +129,7 @@ final class PreviewCard: NSCollectionViewItem {
             card.thumbnail.image = nil
         }
         active.removeAllObjects()
-        cache.removeAllObjects()
+        releaseCachedThumbnails()
     }
 
     private func cancelThumbnail() {

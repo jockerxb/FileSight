@@ -2,19 +2,24 @@ import Foundation
 import CoreServices
 
 package final class FolderEvents {
+    package struct Change {
+        let path: String
+        let fileOnly: Bool
+    }
     private var stream: FSEventStreamRef?
     private let queue = DispatchQueue(label: "filesight.folder-events")
     private final class Handler {
-        let receive: ([String], Bool, UInt64) -> Void
-        init(_ receive: @escaping ([String], Bool, UInt64) -> Void) { self.receive = receive }
+        let receive: ([Change], Bool, UInt64) -> Void
+        init(_ receive: @escaping ([Change], Bool, UInt64) -> Void) { self.receive = receive }
     }
     private let handler: Handler
 
-    package init(receive: @escaping ([String], Bool, UInt64) -> Void) { self.handler = Handler(receive) }
+    package init(receive: @escaping ([Change], Bool, UInt64) -> Void) { self.handler = Handler(receive) }
 
     static var currentEventID: UInt64 { FSEventsGetCurrentEventId() }
 
-    package func start(paths: [String], since eventID: UInt64 = UInt64(kFSEventStreamEventIdSinceNow)) -> Bool {
+    package func start(paths: [String], since eventID: UInt64 = UInt64(kFSEventStreamEventIdSinceNow),
+                       latency: TimeInterval = 0.2) -> Bool {
         guard !paths.isEmpty else { return false }
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(handler).toOpaque(),
             retain: { pointer in
@@ -29,20 +34,36 @@ package final class FolderEvents {
         guard let stream = FSEventStreamCreate(nil, { _, context, count, rawPaths, flags, eventIDs in
             guard let context else { return }
             let watcher = Unmanaged<Handler>.fromOpaque(context).takeUnretainedValue()
-            let paths = unsafeBitCast(rawPaths, to: NSArray.self) as? [String] ?? []
+            let paths = unsafeBitCast(rawPaths, to: NSArray.self)
             let uncertain = kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged |
                 kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount |
                 kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped
-            var changed: [String] = []
+            var changed: [Change] = []
             var rebuild = paths.count != count
             var latest: UInt64 = 0
-            for (offset, path) in paths.prefix(count).enumerated() {
+            for offset in 0..<count {
+                // HistoryDone is a stream marker, not a changed directory.
                 if flags[offset] & UInt32(uncertain) != 0 { rebuild = true }
-                changed.append(path)
+                if flags[offset] & UInt32(kFSEventStreamEventFlagHistoryDone) != 0 { continue }
                 latest = max(latest, eventIDs[offset])
+                if rebuild { continue }
+                guard let path = paths[offset] as? String else { rebuild = true; continue }
+                let unsafe = kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemIsSymlink |
+                    kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsHardlink |
+                    kFSEventStreamEventFlagItemIsLastHardlink
+                let file = flags[offset] & UInt32(kFSEventStreamEventFlagItemIsFile) != 0 &&
+                    flags[offset] & UInt32(unsafe) == 0
+                changed.append(Change(path: path, fileOnly: file))
+                // Bound temporary path storage without forcing a rescan for
+                // thousands of changes to files inside a single directory.
+                if changed.count == 1024 && offset + 1 < count {
+                    // Only the final chunk may advance the checkpoint.
+                    watcher.receive(changed, false, 0)
+                    changed.removeAll(keepingCapacity: true)
+                }
             }
-            watcher.receive(changed, rebuild, latest)
-        }, &context, paths as CFArray, FSEventStreamEventId(eventID), 0.2, UInt32(options)) else { return false }
+            if rebuild || !changed.isEmpty { watcher.receive(rebuild ? [] : changed, rebuild, latest) }
+        }, &context, paths as CFArray, FSEventStreamEventId(eventID), latency, UInt32(options)) else { return false }
         FSEventStreamSetDispatchQueue(stream, queue)
         guard FSEventStreamStart(stream) else {
             FSEventStreamInvalidate(stream); FSEventStreamRelease(stream)

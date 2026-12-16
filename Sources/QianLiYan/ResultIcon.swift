@@ -26,9 +26,6 @@ enum ResultIcon: Hashable {
             }
             for kind in category.indexedKinds { map[kind] = icon }
         }
-        map["odt"] = .document
-        map["ods"] = .sheet
-        map["odp"] = .slides
         return map
     }()
 

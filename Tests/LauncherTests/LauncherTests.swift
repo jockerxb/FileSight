@@ -106,6 +106,13 @@ final class LauncherTests: XCTestCase {
         XCTAssertEqual(resultFocus, [false, true, false])
     }
 
+    func testAppCatalogRefreshPreservesSearchableAliases() {
+        var cache = ApplicationCatalog.Cache()
+        let first = ApplicationCatalog.load(reusing: &cache)
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertEqual(ApplicationCatalog.load(reusing: &cache), first)
+    }
+
     func testSystemSafariIsIndexedOnce() throws {
         let safari = URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications/Safari.app").resolvingSymlinksInPath()
         try XCTSkipUnless(FileManager.default.fileExists(atPath: safari.path))

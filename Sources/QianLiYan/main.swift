@@ -3,7 +3,6 @@ import SearchCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSWindowDelegate, NSCollectionViewDataSource, NSCollectionViewDelegate {
     let database: IndexDatabase?
-    let databaseError: String?
     let index: FileIndex
     private var launcherWidth: CGFloat = 780
     let panel = SearchPanel(contentRect: NSRect(x: 0, y: 0, width: 780, height: 210), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -49,19 +48,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         UserDefaults.standard.stringArray(forKey: AppDelegate.excludedFoldersKey) ?? []
     )
     let summary = NSTextField(labelWithString: "")
-    private let showAllMatches = NSButton()
+    private let recoveryButton = NSButton()
+    private var recovery: SearchRecovery?
     private let previewHint = NSTextField(labelWithString: "")
     private var previewMenuItem: NSMenuItem?
     let countRow = NSStackView()
-    let table = NSTableView()
+    let table = ResultsTable()
+    private var resultSummary = ""
+    private var resettingSelection = false
+    private var resetSelectionOnNextPage = false
     private let previewGrid = PreviewGrid()
+    private var memoryPressure: DispatchSourceMemoryPressure?
+    private var suspendPrefetch = false
+    private var thumbnailsPaused = false
+
+    private func pauseHiddenThumbnails() {
+        guard !panelRequestedVisible, !panel.isVisible else { return }
+        thumbnailsPaused = true
+        PreviewCard.clearThumbnails()
+    }
     private let resultMode = ResultModeControl()
+    private let recentButton = NSButton()
+    private let recentFiles = RecentFiles()
+    private lazy var recentBar = RecentBar(height: filterToolbarHeight)
+    private var beforeRecent: SearchLocation?
+    private var recentRemoval: NSMenuItem?
+    private var draggedFiles: (paths: [String], generation: Int)?
     private let savedSearchButton = NSButton()
     private lazy var savedSearches = SavedSearchStore.load()
-    private var namingSavedSearch = false
+    private var showingModal = false
     private var showsPreviewGrid = false
     let results = NSScrollView()
-    let more = NSButton(title: L10n.text("继续显示"), target: nil, action: nil)
+    private let backButton = NSButton()
+    private var history: [SearchLocation] = [] {
+        didSet { updateNavigationButtons() }
+    }
+    private var returningTo: SearchLocation?
+    private var resolvingPath = false
+    private var moreAvailable = false
+    private var nextPage: SearchContinuation?
+    private var extendingPage = false
+    private var pagingScheduled = false
     let body = NSView()
     let hotkey = LauncherHotKey()
     var statusItem: NSStatusItem!
@@ -79,7 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private var onboarding: OnboardingWindow?
     private var onboardingStartedIndex = false
     let downloads = LocalFiles.userHome.appendingPathComponent("Downloads", isDirectory: true)
-    var roots: [ScanRoot] = []
+    var roots: [ScanRoot] = [] {
+        didSet { recentFiles.retainAuthorized(roots: roots.map(\.path), excluded: excludedFolders) }
+    }
     var activeDirectoryAccess: [URL] = []
     var rows: [LauncherResult] = []
     var applications: [ApplicationEntry] = []
@@ -88,8 +117,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     var totalMatches = 0
     var order = SearchOrder.relevance
     var ascending = true
-    var limit = 100
+    var limit = ResultPaging.pageSize
     var timer: Timer?
+    private var idleCleanup: Timer?
+    private var suspendedLocation: SearchLocation?
+    private var lastEdit: TimeInterval?
+    private var suggestionCancellation: SearchCancellation?
     var pending: DispatchWorkItem?
     var token = SearchCancellation()
     private let indexQueue = DispatchQueue(label: "filesight.index-changes", qos: .userInitiated)
@@ -99,14 +132,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     var pollInFlight = false
     private var appliedRevision: SearchRevision?
     var lastAutomatic = Date.distantPast
+    private var folderStatusPending = false
+    var panelTransition = 0
+    var panelRequestedVisible = false
+    #if DEBUG
     var lastPanelPresentationMilliseconds: Double = 0
     var lastDatabaseSearchMilliseconds: Double = 0
     var lastDatabaseCountMilliseconds: Double = 0
-    var panelTransition = 0
-    var panelRequestedVisible = false
     var hotkeyEventCount = 0
     var hotkeyShowCount = 0
     var hotkeyHideCount = 0
+    #endif
     let searchQueue = DispatchQueue(label: "qianliyan.quick-search", qos: .userInitiated)
     let formatter: DateFormatter = {
         let f = DateFormatter(); f.locale = L10n.locale; f.dateFormat = "yyyy/MM/dd HH:mm"; return f
@@ -121,15 +157,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                                                    appropriateFor: nil, create: true)
                 .appendingPathComponent("FileSight", isDirectory: true)
             let loaded = try IndexDatabase.openRecovering(url: base.appendingPathComponent("metadata.sqlite3"))
-            database = loaded; databaseError = nil; index = FileIndex(database: loaded)
+            database = loaded; index = FileIndex(database: loaded)
         } catch {
-            database = nil; databaseError = error.localizedDescription; index = FileIndex()
+            database = nil; index = FileIndex()
         }
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self] in
+            guard let self, let event = self.memoryPressure?.data else { return }
+            self.setMemoryPressure(event.contains(.warning) || event.contains(.critical))
+        }
+        memoryPressure = pressure
+        pressure.activate()
+        observeWake()
         restoreDirectoryAuthorization()
         buildApplicationMenu()
         buildPanel()
@@ -149,7 +193,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         defaults.set(!needsOnboarding, forKey: Self.onboardingKey)
         if !LoginLaunch.isLoginEvent { showPanel() }
         if !needsOnboarding { startIndex(forceRebuild: false) }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: true) { [weak self] _ in self?.pollIndex() }
+    }
+
+    // File events continue in the background. Only visible progress and search
+    // windows need a UI refresh timer.
+    private func startPolling() {
+        guard timer == nil else { return }
+        let refresh = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            guard self.panel.isVisible || self.settings?.showingFolders == true ||
+                    self.onboarding?.window?.isVisible == true else {
+                timer.invalidate()
+                self.timer = nil
+                return
+            }
+            self.pollIndex()
+        }
+        refresh.tolerance = 0.08
+        timer = refresh
     }
 
     private func showOnboarding() {
@@ -184,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             onboarding = window
         }
         onboarding?.present()
+        startPolling()
         updateOnboardingProgress()
     }
 
@@ -214,14 +276,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             throw error
         }
         previewPanel?.close()
+        table.menu?.items.forEach { $0.representedObject = nil }
         PreviewCard.clearThumbnails()
+        releaseSearchCache()
         indexQueue.async { [index] in index.stop() }
         activeDirectoryAccess.forEach { $0.stopAccessingSecurityScopedResource() }
         activeDirectoryAccess = nextAccess
+        history.removeAll()
+        suspendedLocation = nil
+        returningTo = nil
         roots = nextRoots
     }
 
+    private func observeWake() {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(systemDidWake),
+            name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    @objc private func systemDidWake() {
+        indexQueue.async { [index] in index.resumeWatchingAfterWake() }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didWakeNotification, object: nil)
         token.cancel()
         indexQueue.sync { index.stop() }
         activeDirectoryAccess.forEach { $0.stopAccessingSecurityScopedResource() }
@@ -231,14 +308,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     func applicationDidResignActive(_ notification: Notification) {
         // AppKit hides a panel asynchronously. Keep visibility under one state
         // machine so the next hotkey cannot observe a stale visible state.
-        if panelRequestedVisible && !namingSavedSearch { dismissPanel() }
+        if panelRequestedVisible && !showingModal { dismissPanel() }
     }
 
     func applyApplicationCatalog(_ found: [ApplicationEntry]) {
         let previous = applications
         applications = found
         let query = searchInput
-        guard !query.isEmpty, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+        guard suspendedLocation == nil, !resolvingPath, !query.isEmpty, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
         let parsed = parseSearch()
         let queries = parsed.applicationQueries
         let exact = ApplicationCatalog.search(found, queries: queries)
@@ -312,19 +389,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         field.placeholderAttributedString = NSAttributedString(string: L10n.text("搜索 App 或本地文件…"), attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 27, weight: .regular)])
         field.delegate = self; field.setAccessibilityLabel(L10n.text("搜索 App 或文件名"))
         resultMode.onSelection = { [weak self] in self?.resultModeChanged() }
-        savedSearchButton.image = NSImage(systemSymbolName: "bookmark", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        savedSearchButton.title = ""
-        savedSearchButton.isBordered = false
-        savedSearchButton.imagePosition = .imageOnly
-        savedSearchButton.target = self
-        savedSearchButton.action = #selector(showSavedSearches)
-        savedSearchButton.toolTip = L10n.text("已保存的搜索")
-        savedSearchButton.setAccessibilityLabel(L10n.text("已保存的搜索"))
-        for view in [logo, field, savedSearchButton, resultMode] { top.addSubview(view); view.translatesAutoresizingMaskIntoConstraints = false }
+        for (button, icon, text, action) in [
+            (recentButton, "clock", "最近使用", #selector(toggleRecent)),
+            (savedSearchButton, "bookmark", "已保存的搜索", #selector(showSavedSearches))
+        ] {
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+            button.title = ""
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            button.target = self
+            button.action = action
+            button.toolTip = L10n.text(text)
+            button.setAccessibilityLabel(L10n.text(text))
+        }
+        recentBar.recording.target = self
+        recentBar.recording.action = #selector(toggleRecording)
+        recentBar.clear.target = self
+        recentBar.clear.action = #selector(clearRecent)
+        recentBar.isHidden = true
+        let backLabel = L10n.text("返回上一次搜索")
+        backButton.image = NSImage(systemSymbolName: "arrow.left", accessibilityDescription: backLabel)?
+            .withSymbolConfiguration(.init(pointSize: 18, weight: .medium))
+        backButton.imagePosition = .imageOnly
+        backButton.isBordered = false
+        backButton.target = self
+        backButton.action = #selector(goBack)
+        backButton.setAccessibilityLabel(backLabel)
+        backButton.toolTip = backLabel + "  ⌘["
+        backButton.isHidden = true
+        for view in [logo, backButton, field, recentButton, savedSearchButton, resultMode] { top.addSubview(view); view.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
             logo.leadingAnchor.constraint(equalTo: top.leadingAnchor, constant: 24), logo.centerYAnchor.constraint(equalTo: top.centerYAnchor), logo.widthAnchor.constraint(equalToConstant: 34), logo.heightAnchor.constraint(equalTo: logo.widthAnchor),
-            field.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 13), field.centerYAnchor.constraint(equalTo: top.centerYAnchor, constant: 3), field.trailingAnchor.constraint(equalTo: savedSearchButton.leadingAnchor, constant: -10), field.heightAnchor.constraint(equalToConstant: 40),
+            backButton.centerXAnchor.constraint(equalTo: logo.centerXAnchor),
+            backButton.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+            backButton.widthAnchor.constraint(equalTo: logo.widthAnchor),
+            backButton.heightAnchor.constraint(equalTo: logo.heightAnchor),
+            field.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 13), field.centerYAnchor.constraint(equalTo: top.centerYAnchor, constant: 3), field.trailingAnchor.constraint(equalTo: recentButton.leadingAnchor, constant: -10), field.heightAnchor.constraint(equalToConstant: 40),
+            recentButton.trailingAnchor.constraint(equalTo: savedSearchButton.leadingAnchor, constant: -3),
+            recentButton.centerYAnchor.constraint(equalTo: top.centerYAnchor),
+            recentButton.widthAnchor.constraint(equalTo: savedSearchButton.widthAnchor),
+            recentButton.heightAnchor.constraint(equalTo: savedSearchButton.heightAnchor),
             savedSearchButton.trailingAnchor.constraint(equalTo: resultMode.leadingAnchor, constant: -8),
             savedSearchButton.centerYAnchor.constraint(equalTo: top.centerYAnchor),
             savedSearchButton.widthAnchor.constraint(equalToConstant: 28),
@@ -358,7 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             authorize.widthAnchor.constraint(equalToConstant: 168),
             authorize.heightAnchor.constraint(equalToConstant: 36)
         ])
-        authorizationRow.isHidden = !roots.isEmpty
+        authorizationRow.isHidden = beforeRecent != nil || !roots.isEmpty
         configure(filterButton, title: L10n.text("筛选"), action: #selector(toggleAdvancedFilters))
         filterButton.isBordered = false
         filterButton.font = sort.font
@@ -369,7 +474,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         filtersView.isHidden = true
         filtersHeight = filtersView.heightAnchor.constraint(equalToConstant: filtersView.height)
         filtersHeight?.isActive = true
-        suggestionsView.onChoose = { [weak self] path in self?.chooseDirectoryCandidate(path) }
+        suggestionsView.onChoose = { [weak self] path in
+            guard let self, !self.suggestionsView.isHidden, self.pendingSuggestions == nil,
+                  self.directoryFragment != nil,
+                  self.roots.contains(where: { ($0.path == self.rootScopePath || self.rootScopePath == nil) && $0.contains(path) })
+            else { return }
+            self.chooseDirectoryCandidate(path)
+        }
         suggestionsView.isHidden = true
         suggestionsHeight = suggestionsView.heightAnchor.constraint(equalToConstant: suggestionsView.height)
         suggestionsHeight?.isActive = true
@@ -405,6 +516,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         filterChips.isHidden = true
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("result")); table.addTableColumn(column)
         table.style = .plain
+        table.allowsMultipleSelection = true
+        previewGrid.allowsMultipleSelection = true
+        table.onCopyFiles = { [weak self] in self?.copySelectedFiles() }
+        previewGrid.onCopyFiles = table.onCopyFiles
+        previewGrid.onSelectionChanged = { [weak self] in self?.updateSelectionSummary() }
+        table.validateDrag = { [weak self] indices in self?.canTransfer(indices) ?? false }
         table.headerView = nil; table.rowHeight = 66; table.intercellSpacing = .zero
         table.backgroundColor = .clear; table.selectionHighlightStyle = .regular; table.focusRingType = .none
         table.dataSource = self; table.delegate = self; table.target = self; table.doubleAction = #selector(tableDoubleClick)
@@ -414,7 +531,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         actions.addItem(withTitle: L10n.text("在访达中显示"), action: #selector(revealContextResult(_:)), keyEquivalent: "").target = self
         actions.addItem(withTitle: L10n.text("快速查看"), action: #selector(previewContextResult(_:)), keyEquivalent: "").target = self
         actions.addItem(withTitle: L10n.text("在此文件夹中搜索"), action: #selector(searchInFolder(_:)), keyEquivalent: "").target = self
+        actions.addItem(withTitle: L10n.text("复制文件"), action: #selector(copyContextFiles(_:)), keyEquivalent: "").target = self
         actions.addItem(withTitle: L10n.text("复制完整路径"), action: #selector(copyContextPath(_:)), keyEquivalent: "").target = self
+        recentRemoval = actions.addItem(withTitle: L10n.text("从最近使用中移除"), action: #selector(removeRecent(_:)), keyEquivalent: "")
+        recentRemoval?.target = self
+        recentRemoval?.isHidden = true
         actions.delegate = self; table.menu = actions; previewGrid.menu = actions
         previewGrid.configureLayout()
         previewGrid.autoresizingMask = [.width]
@@ -430,6 +551,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         previewGrid.register(PreviewCard.self, forItemWithIdentifier: PreviewCard.identifier)
         previewGrid.onOpen = { [weak self] in self?.performSelected() }
         results.documentView = table; results.drawsBackground = false; results.hasVerticalScroller = true; results.autohidesScrollers = true
+        results.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(resultScrolled(_:)),
+                                               name: NSView.boundsDidChangeNotification, object: results.contentView)
         results.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(resultViewportChanged(_:)),
                                                name: NSView.frameDidChangeNotification, object: results.contentView)
@@ -438,11 +562,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         NSLayoutConstraint.activate([
             results.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 10), results.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -10), results.topAnchor.constraint(equalTo: body.topAnchor, constant: 5), results.bottomAnchor.constraint(equalTo: body.bottomAnchor)
         ])
-        configure(more, title: L10n.text("再显示 100 项"), action: #selector(showMore))
-        more.isHidden = true
-        configure(showAllMatches, title: "", action: #selector(showAllCategories))
-        showAllMatches.isBordered = false
-        showAllMatches.isHidden = true
+        configure(recoveryButton, title: "", action: #selector(recoverSearch))
+        recoveryButton.isBordered = false
+        recoveryButton.isHidden = true
         summary.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); summary.textColor = .secondaryLabelColor
         previewHint.font = .systemFont(ofSize: 11)
         previewHint.textColor = .secondaryLabelColor
@@ -461,7 +583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         indexProgressRow.isHidden = true
         countRow.spacing = 12
         countRow.alignment = .centerY
-        for view in [summary, showAllMatches, previewHint, NSView(), indexProgressRow, more] { countRow.addArrangedSubview(view) }
+        for view in [summary, recoveryButton, previewHint, NSView(), indexProgressRow] { countRow.addArrangedSubview(view) }
         countRow.edgeInsets = NSEdgeInsets(top: 0, left: 23, bottom: 0, right: 22)
         countRow.heightAnchor.constraint(equalToConstant: 29).isActive = true
         fileControls.orientation = .vertical
@@ -472,7 +594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             fileControls.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: fileControls.widthAnchor).isActive = true
         }
-        let stack = NSStackView(views: [top, suggestionsView, divider(), fileControls, authorizationRow, body, countRow])
+        let stack = NSStackView(views: [top, suggestionsView, divider(), fileControls, recentBar, authorizationRow, body, countRow])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0
         stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false; effect.addSubview(stack)
@@ -489,12 +611,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.contentView?.layer?.backgroundColor = theme.background.cgColor
         panel.contentView?.layer?.borderColor = theme.border.cgColor
         logo.contentTintColor = theme.brand
-        showAllMatches.contentTintColor = theme.brand
+        backButton.contentTintColor = theme.brand
+        recoveryButton.contentTintColor = theme.brand
         authorize.layer?.backgroundColor = theme.brand.cgColor
         authorize.contentTintColor = theme == .dark ? theme.background : .white
         typePicker.updateTheme(theme)
         resultMode.updateTheme(theme)
         savedSearchButton.contentTintColor = .secondaryLabelColor
+        updateNavigationButtons()
         filtersView.updateTheme(theme)
         table.needsDisplay = true
     }
@@ -504,8 +628,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     @objc func showPanel() { presentPanel(eventTime: nil) }
     func presentPanel(eventTime: TimeInterval?) {
         if needsOnboarding { showOnboarding(); return }
+        #if DEBUG
         let started = ProcessInfo.processInfo.systemUptime
+        #endif
+        idleCleanup?.invalidate()
+        idleCleanup = nil
+        startPolling()
+        if resolvingPath {
+            appliedRevision = nil
+            firstPagePending = true
+        }
         panelRequestedVisible = true
+        if thumbnailsPaused {
+            thumbnailsPaused = false
+            if showsPreviewGrid && !rows.isEmpty {
+                let selection = previewGrid.selectionIndexPaths
+                previewGrid.reloadData()
+                previewGrid.selectionIndexPaths = selection
+            }
+        }
+        if let location = suspendedLocation {
+            requestSearch(resetLimit: true, keepVisibleResults: false, returning: location)
+        }
         panelTransition &+= 1
         let transition = panelTransition
         let screen = NSScreen.main ?? NSScreen.screens[0]
@@ -524,9 +668,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.orderFrontRegardless()
         panel.makeKey()
         panel.makeFirstResponder(field)
+        #if DEBUG
         let finished = ProcessInfo.processInfo.systemUptime
         let origin = eventTime.flatMap { $0 <= finished && finished - $0 < 10 ? $0 : nil } ?? started
         lastPanelPresentationMilliseconds = (finished - origin) * 1000
+        #endif
         panel.contentView?.needsLayout = true
         panel.contentView?.needsDisplay = true
         panel.viewsNeedDisplay = true
@@ -552,22 +698,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.stopResizing()
         previewPanel?.close()
         panel.orderOut(nil)
+        idleCleanup?.invalidate()
+        idleCleanup = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+            guard let self, !self.panel.isVisible else { return }
+            self.pauseHiddenThumbnails()
+            self.unloadHiddenResults()
+            self.releaseSearchCache()
+        }
+        leaveRecent(restore: true)
+        if suspendPrefetch { pauseHiddenThumbnails(); unloadHiddenResults() }
         typePicker.resetLayout()
         updateDirection()
     }
     private func cancelSearch() {
         if let previewPanel { previewPanel.close() }
+        else if beforeRecent != nil { leaveRecent(restore: true) }
         else { dismissPanel() }
     }
     func togglePanelFromHotKey(eventTime: TimeInterval) {
-        guard !namingSavedSearch else { return }
+        guard !showingModal else { return }
         if needsOnboarding { showOnboarding(); return }
+        #if DEBUG
         hotkeyEventCount += 1
+        #endif
         if panelRequestedVisible {
+            #if DEBUG
             hotkeyHideCount += 1
+            #endif
             dismissPanel()
         } else {
+            #if DEBUG
             hotkeyShowCount += 1
+            #endif
             presentPanel(eventTime: eventTime)
         }
     }
@@ -603,7 +765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard notification.object as? NSWindow === panel, panelRequestedVisible, previewPanel == nil, !namingSavedSearch else { return }
+        guard notification.object as? NSWindow === panel, panelRequestedVisible, previewPanel == nil, !showingModal else { return }
         // A non-activating panel can lose key status without the application
         // resigning active. Close synchronously; never infer state from the
         // asynchronously updated NSWindow.isVisible property.
@@ -611,12 +773,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
     func controlTextDidChange(_ obj: Notification) {
         panel.resetPreviewPointerIntent()
-        if (field.currentEditor() as? NSTextView)?.hasMarkedText() == true { return }
+        if (field.currentEditor() as? NSTextView)?.hasMarkedText() == true {
+            hideDirectorySuggestions()
+            return
+        }
+        leaveRecent(restore: false)
         if directoryFragment != nil { selectedFolderPath = nil }
-        requestSearch(resetLimit: true)
+        if !hasSearchRequest { history.removeAll() }
+        // Coalesce bursts but don't impose a typing delay on explicit actions.
+        let now = ProcessInfo.processInfo.systemUptime
+        let rapid = lastEdit.map { now - $0 < 0.09 } ?? false
+        lastEdit = now
+        requestSearch(resetLimit: true, delay: rapid ? 0.035 : 0.012)
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if !suggestionsView.isHidden {
+        guard !textView.hasMarkedText() else { return false }
+        if pendingSuggestions != nil || !suggestionsView.isHidden {
             switch commandSelector {
             case #selector(NSResponder.cancelOperation(_:)): hideDirectorySuggestions(); return true
             case #selector(NSResponder.moveDown(_:)): suggestionsView.move(1); return true
@@ -637,8 +809,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         panel.resetPreviewPointerIntent()
         // The search already highlighted a result. Let the next arrow move it.
         panel.makeFirstResponder(showsPreviewGrid ? previewGrid : table)
-        let row = showsPreviewGrid ? previewGrid.selectionIndexPaths.first?.item ?? 0 : table.selectedRow
-        selectPreviewRow(rows.indices.contains(row) ? row : 0)
+        if selectedIndexes.count <= 1 { selectPreviewRow(selectedIndexes.first ?? 0) }
     }
     private var searchInput: String {
         field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -649,6 +820,122 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     private func parseSearch(now: Date = Date()) -> ParsedSearchQuery {
         return .parse(searchInput, now: now, excludedFolders: excludedFolders, typeScope: fileTypeScope,
                       filters: searchFilters, exactDirectories: [selectedFolderPath].compactMap { $0 })
+    }
+
+    private func updateNavigationButtons() {
+        let active = beforeRecent != nil
+        logo.isHidden = active || !history.isEmpty
+        backButton.isHidden = !logo.isHidden
+        recentButton.contentTintColor = active ? theme.brand : .secondaryLabelColor
+        recentButton.setAccessibilityValue(active ? 1 : 0)
+        savedSearchButton.isEnabled = !active
+        recentBar.isHidden = !active
+        authorizationRow.isHidden = active || !roots.isEmpty
+    }
+
+    @objc private func toggleRecent() {
+        if beforeRecent != nil { leaveRecent(restore: true); return }
+        beforeRecent = currentLocation()
+        field.stringValue = ""
+        filtersView.isHidden = true
+        hideDirectorySuggestions()
+        updateNavigationButtons()
+        resultMode.select(0)
+        requestSearch(resetLimit: true, keepVisibleResults: false)
+        panel.makeFirstResponder(field)
+    }
+
+    private func leaveRecent(restore: Bool) {
+        guard let previous = beforeRecent else { return }
+        beforeRecent = nil
+        token.cancel()
+        updateNavigationButtons()
+        // Never paint a history row on the next hotkey invocation, even if
+        // the previous search needs time to return its first page.
+        replaceResults([], total: 0, preserveSelection: false)
+        resultMode.select(previous.grid ? 1 : 0)
+        if restore {
+            applyCriteria(previous.criteria, returning: previous.criteria.query.isEmpty &&
+                          previous.criteria.filters.isEmpty && previous.criteria.folderPath == nil ? nil : previous)
+        }
+    }
+
+    private func loadRecent() {
+        fileControls.isHidden = true
+        visibleApplications = []
+        resolvingPath = false
+        indexProgress.stopAnimation(nil)
+        indexProgressRow.isHidden = true
+        recentBar.recording.state = recentFiles.enabled ? .on : .off
+        let entries = recentFiles.entries
+        recentBar.clear.isHidden = entries.isEmpty
+        replaceResults([], total: 0, preserveSelection: false)
+        if entries.isEmpty { displayRecent([]); return }
+        updateSearchDisplay(message: L10n.text("正在查找文件…"), loading: true)
+        let allowed = roots.map(\.path)
+        let excluded = excludedFolders
+        searchQueue.async { [weak self, token] in
+            guard !token.cancelled else { return }
+            let results = RecentFiles.available(entries, roots: allowed, excluded: excluded)
+            DispatchQueue.main.async {
+                guard let self, !token.cancelled, self.beforeRecent != nil else { return }
+                self.displayRecent(results)
+            }
+        }
+    }
+
+    private func displayRecent(_ results: [LauncherResult]) {
+        recentBar.clear.isHidden = recentFiles.entries.isEmpty
+        replaceResults(results, total: results.count)
+        let message: String
+        if !recentFiles.enabled { message = L10n.text("已暂停记录，已有记录仍保留") }
+        else if results.isEmpty {
+            message = L10n.text(recentFiles.entries.isEmpty
+                ? "打开、在访达中显示、复制或拖出文件后，会在这里显示"
+                : "最近使用的文件暂时不可用")
+        } else { message = L10n.fileCount(results.count) }
+        updateSearchDisplay(message: message)
+    }
+
+    @objc private func toggleRecording() {
+        recentFiles.enabled = recentBar.recording.state == .on
+        displayRecent(rows)
+    }
+
+    @objc private func removeRecent(_ item: NSMenuItem) {
+        guard beforeRecent != nil, let paths = item.representedObject as? Set<String> else { return }
+        recentFiles.remove(paths)
+        displayRecent(rows.filter { !paths.contains($0.path) })
+    }
+
+    @objc private func clearRecent() {
+        let dialog = NSAlert()
+        dialog.messageText = L10n.text("清空最近使用记录？")
+        dialog.informativeText = L10n.text("只清空千里眼中的使用记录，原文件会保留。")
+        dialog.addButton(withTitle: L10n.text("取消"))
+        dialog.addButton(withTitle: L10n.text("清空记录")).hasDestructiveAction = true
+        showingModal = true
+        defer {
+            if panelRequestedVisible { panel.makeKey(); panel.makeFirstResponder(field) }
+            showingModal = false
+        }
+        if dialog.runModal() == .alertSecondButtonReturn {
+            token.cancel()
+            recentFiles.clear()
+            displayRecent([])
+        }
+    }
+
+    private func recordFiles(_ paths: [String], generation: Int) {
+        guard recentFiles.enabled, recentFiles.generation == generation else { return }
+        recentFiles.record(paths, generation: generation)
+        guard beforeRecent != nil else { return }
+        let byPath = Dictionary(rows.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        if paths.allSatisfy({ byPath[$0] != nil }) {
+            displayRecent(recentFiles.entries.compactMap { byPath[$0.path] })
+        } else {
+            requestSearch(resetLimit: true)
+        }
     }
 
     @objc private func showSavedSearches() {
@@ -730,10 +1017,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let details = criteria.confirmationSummary(defaultScope: scopeTitle, sorting: sorting,
                                                   labels: L10n.folderLabels(for: roots.map(\.path)))
         dialog.informativeText = details
-        namingSavedSearch = true
+        showingModal = true
         defer {
             if panelRequestedVisible { panel.makeKey(); panel.makeFirstResponder(field) }
-            namingSavedSearch = false
+            showingModal = false
         }
         while dialog.runModal() == .alertFirstButtonReturn {
             let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -762,6 +1049,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             updateSearchDisplay(message: L10n.text("请先授权此搜索使用的目录"))
             return
         }
+        rememberSearch()
+        applyCriteria(criteria)
+    }
+
+    private func currentLocation() -> SearchLocation {
+        let selected = PathSelection(rows: rows, indexes: awaitingReplacement ? [] : selectedIndexes)
+        return SearchLocation(criteria: currentSearchCriteria, grid: showsPreviewGrid, limit: limit,
+                              selected: selected, offset: results.contentView.bounds.minY)
+    }
+
+    private func rememberSearch() {
+        guard hasSearchRequest else { return }
+        if history.count >= 12 { history.removeFirst() }
+        history.append(currentLocation())
+    }
+
+    @objc private func goBack() {
+        if beforeRecent != nil { leaveRecent(restore: true); return }
+        guard let last = history.popLast() else { return }
+        guard last.criteria.isAuthorized(in: roots) else {
+            updateSearchDisplay(message: L10n.text("请先授权此搜索使用的目录"))
+            return
+        }
+        if last.grid != showsPreviewGrid {
+            resultMode.select(last.grid ? 1 : 0)
+        }
+        applyCriteria(last.criteria, returning: last)
+    }
+
+    private func applyCriteria(_ criteria: SavedSearch.Criteria, returning: SearchLocation? = nil) {
         field.stringValue = criteria.query
         rootScopePath = criteria.rootPath
         selectedFolderPath = criteria.folderPath
@@ -778,7 +1095,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         else { typePicker.select(fileTypeScope) }
         updateTypeLabels(nil)
         updateIndexProgress()
-        requestSearch(resetLimit: true, keepVisibleResults: false)
+        requestSearch(resetLimit: true, keepVisibleResults: returning != nil, returning: returning)
         panel.makeFirstResponder(field)
     }
 
@@ -798,10 +1115,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
     }
 
-    func requestSearch(resetLimit: Bool, keepVisibleResults: Bool = true) {
+    func requestSearch(resetLimit: Bool, keepVisibleResults: Bool = true, returning: SearchLocation? = nil,
+                       delay: TimeInterval = 0) {
+        suspendedLocation = nil
         pendingPreviewPath = nil
+        nextPage = nil
+        extendingPage = false
+        moreAvailable = false
         if resetLimit {
-            limit = 100
+            returningTo = returning
+            resetSelectionOnNextPage = true
+            limit = returning?.limit ?? ResultPaging.pageSize
             panel.resetPreviewPointerIntent()
             previewPanel?.close()
         }
@@ -811,6 +1135,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         pending = nil
         searchBusy = false
         appliedRevision = nil
+        if beforeRecent != nil { loadRecent(); return }
+        let path = PathLookup.path(searchInput)
+        resolvingPath = path != nil
+        fileControls.isHidden = resolvingPath || roots.isEmpty
+        if let path {
+            hideDirectorySuggestions()
+            filtersView.isHidden = true
+            resolvePath(path)
+            return
+        }
         updateDirectorySuggestions()
         // Keep the last frame until a valid page for this request arrives.
         // Actions on those rows are disabled by awaitingReplacement.
@@ -831,14 +1165,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             ? ApplicationSearch.spellingFallback(applications, queries: parsed.applicationQueries) : []
         if !appFallback.isEmpty { visibleApplications = appFallback }
         if !awaitingReplacement {
-            replaceResults(visibleApplications.map(LauncherResult.application), total: 0, preserveSelection: false)
+            let apps = visibleApplications.map(LauncherResult.application)
+            let restored = roots.isEmpty ? returningTo?.selected.indexes(apps: visibleApplications, files: [], cancellation: token) : nil
+            replaceResults(apps, total: 0, preserveSelection: false, restoredIndexes: restored)
         }
         if roots.isEmpty {
             if parsed.folder != nil {
                 updateSearchDisplay(message: L10n.text("文件目录未授权"))
                 return
             }
-            let message = visibleApplications.isEmpty ? L10n.text("没有匹配项")
+            let message = visibleApplications.isEmpty ? L10n.text("未找到应用 · 文件目录未授权")
                 : L10n.appCount(visibleApplications.count) + (appFallback.isEmpty ? "" : L10n.text(" · 拼写近似"))
             updateSearchDisplay(message: message)
             return
@@ -846,16 +1182,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let initial = visibleApplications.isEmpty ? L10n.text("正在查找文件…") : L10n.appCount(visibleApplications.count) + L10n.text(" · 正在查找文件…")
         updateSearchDisplay(message: initial, loading: true)
         guard !preparingIndex else { return }
-        let work = DispatchWorkItem { [weak self] in
-            self?.pending = nil
-            self?.performSearch(parsed, now: now)
+        let work = DispatchWorkItem { [weak self, token] in
+            guard let self, !token.cancelled else { return }
+            self.pending = nil
+            self.performSearch(parsed, now: now)
         }
-        pending = work; DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
+    private func resolvePath(_ path: String, refreshing: Bool = false) {
+        if !refreshing {
+            visibleApplications = []
+            awaitingReplacement = false
+            replaceResults([], total: 0, preserveSelection: false)
+            updateSearchDisplay(message: L10n.text("正在查找文件…"), loading: true)
+        }
+        searchBusy = true
+        let transition = panelTransition
+        let allowed = roots.map(\.path)
+        let excluded = excludedFolders
+        searchQueue.async { [weak self, token, index] in
+            guard !token.cancelled else { return }
+            // Sample before stat so a concurrent rename cannot be marked as seen.
+            let revision = index.currentRevision
+            let match = PathLookup.resolve(path, roots: allowed, excluded: excluded)
+            DispatchQueue.main.async {
+                guard let self, !token.cancelled else { return }
+                self.searchBusy = false
+                guard self.panelTransition == transition || allowed.isEmpty else { return }
+                self.appliedRevision = SearchRevision(index: revision, day: Calendar.current.startOfDay(for: Date()))
+                self.returningTo = nil
+                var results: [LauncherResult] = []
+                let message: String
+                var suggestion: SearchRecovery?
+                switch match {
+                case .found(let entry):
+                    results = [.file(entry)]
+                    message = self.fileResultAction == .reveal ? "按回车键在访达中显示" : "按 ⇧↩ 在访达中显示"
+                case .outsideRoots:
+                    message = "路径不在已授权目录内"
+                    suggestion = allowed.isEmpty ? nil : .authorizePath
+                case .excluded:
+                    message = "此路径位于已排除的目录中"
+                case .unavailable:
+                    message = "未找到此路径，或文件在本机不可用"
+                }
+                self.replaceResults(results, total: results.count, preserveSelection: refreshing)
+                self.updateSearchDisplay(message: L10n.text(message), suggestion: suggestion)
+            }
+        }
+    }
+
     var desiredPanelHeight: CGFloat {
         // Search bar, controls, and their separator.
         let filtersHeight = (filterChips.isHidden ? 0 : filterChipsHeight) + (filtersView.isHidden ? 0 : filtersView.height)
-        let controlsHeight = fileControls.isHidden ? 0 : filterToolbarHeight + filtersHeight
+        let controlsHeight = fileControls.isHidden ? (recentBar.isHidden ? 0 : filterToolbarHeight) : filterToolbarHeight + filtersHeight
         let chrome: CGFloat = 72 + 1 + controlsHeight + (authorizationRow.isHidden ? 0 : authorizationRowHeight)
             + (suggestionsView.isHidden ? 0 : suggestionsView.height)
         let list: CGFloat
@@ -873,57 +1254,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard panel.isVisible else { return }
         let target = desiredPanelHeight
         let area = panel.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
-        panel.resizeKeepingTop(to: min(target, area.height - 100))
+        // A collapsed collection view has no usable document height. Finish
+        // sizing before restoring an offset, including on history navigation.
+        let restoringScroll = !rows.isEmpty && (returningTo?.offset ?? 0) > 0
+        panel.resizeKeepingTop(to: min(target, area.height - 100), animated: !restoringScroll)
     }
     private func performSearch(_ parsed: ParsedSearchQuery, now: Date, view providedView: IndexView? = nil) {
         guard !searchBusy, !preparingIndex, !roots.isEmpty, hasSearchRequest else { return }
         let request = SearchRequest(query: parsed, root: rootScopePath, order: order, ascending: ascending,
-                                    limit: limit, catalog: applications, apps: visibleApplications, cancellation: token)
+                                    limit: limit, catalog: applications, apps: visibleApplications, cancellation: token,
+                                    continuation: extendingPage ? nextPage : nil)
         let day = Calendar.current.startOfDay(for: now)
         searchBusy = true
-        searchQueue.async { [weak self, index, database] in
+        let restore = returningTo?.selected
+        searchQueue.async { [weak self, index, database, searchQueue] in
             guard !request.cancellation.cancelled else { return }
             let view = providedView ?? index.view()
             let revision = SearchRevision(index: view.revision, day: day)
             let scanning = index.completedFoldersWhileIndexing(in: request.root) != nil
             request.run(database: database, view: view) { [weak self] update, apps, approximate in
-                DispatchQueue.main.async {
-                    guard let self, !request.cancellation.cancelled else { return }
-                    self.applySearchUpdate(update, apps: apps, approximate: approximate, scanning: scanning, revision: revision)
+                let deliver = { [weak self] in
+                    guard !request.cancellation.cancelled else { return }
+                    let indexes = restore?.indexes(for: update, apps: apps, cancellation: request.cancellation)
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, !request.cancellation.cancelled else { return }
+                        self.applySearchUpdate(update, apps: apps, approximate: approximate, scanning: scanning,
+                                               revision: revision, restoredIndexes: indexes)
+                    }
                 }
+                // SQLite delivers the page under its read lock. Defer restoration
+                // until it returns, preserving the order of page and count updates.
+                if restore != nil { searchQueue.async { deliver() } }
+                else { deliver() }
             }
         }
     }
 
+    private func combinedResults(_ apps: [ApplicationEntry], _ files: [FileEntry]) -> [LauncherResult] {
+        var combined: [LauncherResult] = []
+        combined.reserveCapacity(apps.count + files.count)
+        combined.append(contentsOf: apps.lazy.map(LauncherResult.application))
+        combined.append(contentsOf: files.lazy.map(LauncherResult.file))
+        return combined
+    }
+
     private func applySearchUpdate(_ update: SearchRequest.Update, apps: [ApplicationEntry], approximate: Bool,
-                                   scanning: Bool, revision: SearchRevision) {
+                                   scanning: Bool, revision: SearchRevision, restoredIndexes: IndexSet?) {
         let appText = apps.isEmpty ? "" : L10n.appCount(apps.count)
         let prefix = apps.isEmpty ? "" : appText + " · "
         let empty = apps.isEmpty ? (scanning ? "" : emptyFileSearchMessage) : appText
         let suffix = approximate ? L10n.text(" · 拼写近似") : ""
         let allMatches: Int
+        if case .memory(_, final: false) = update, extendingPage || returningTo != nil { return }
         switch update {
         case .unavailable:
+            extendingPage = false
+            returningTo = nil
             searchBusy = false
             updateTypeLabels(nil)
             discardResultsAwaitingReplacement()
-            updateSearchDisplay(message: L10n.text("本地索引暂时不可用"))
+            updateSearchDisplay(message: "", suggestion: .retry)
             return
         case .page(let page):
+            #if DEBUG
             lastDatabaseSearchMilliseconds = page.milliseconds
-            replaceResults(apps.map(LauncherResult.application) + page.rows.map(LauncherResult.file),
-                           total: page.rows.count + (page.hasMore ? 1 : 0))
-            let text = page.rows.isEmpty ? empty : prefix + L10n.format("已显示 %@ · 正在统计…", L10n.fileCount(page.rows.count))
+            #endif
+            let total = page.offset + page.rows.count + (page.hasMore ? 1 : 0)
+            if page.offset > 0 {
+                guard extendingPage, rows.count == apps.count + page.offset,
+                      zip(rows, apps).allSatisfy({ $0.path == $1.path }) else {
+                    requestSearch(resetLimit: false)
+                    return
+                }
+                appendResults(page.rows.map(LauncherResult.file), total: total)
+            } else {
+                replaceResults(combinedResults(apps, page.rows), total: total, restoredIndexes: restoredIndexes)
+            }
+            nextPage = page.continuation
+            if extendingPage { return }
+            let text = page.rows.isEmpty ? appText : prefix + L10n.format("已显示 %@ · 正在统计…", L10n.fileCount(page.rows.count))
             updateSearchDisplay(message: text + suffix)
             return
         case .count(let total, let types, let milliseconds):
+            #if DEBUG
             lastDatabaseCountMilliseconds = milliseconds
+            #endif
             totalMatches = total
             updateTypeLabels(types)
             allMatches = types.count(for: .all)
         case .memory(let output, let final):
             if awaitingReplacement && !final && output.rows.isEmpty && apps.isEmpty { return }
-            replaceResults(apps.map(LauncherResult.application) + output.rows.map(LauncherResult.file), total: output.total)
+            replaceResults(combinedResults(apps, output.rows), total: output.total, restoredIndexes: restoredIndexes)
             if !final {
                 let text = output.rows.isEmpty ? L10n.text("继续查找文件…") : L10n.format("已找到 %@ · 继续查找…", L10n.fileCount(output.rows.count))
                 updateSearchDisplay(message: prefix + text, loading: true)
@@ -933,6 +1354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             allMatches = output.typeCounts?.count(for: .all) ?? 0
             if !output.isComplete {
                 searchBusy = false
+                extendingPage = false
+                returningTo = nil
                 appliedRevision = revision
                 let text = output.rows.isEmpty ? L10n.text("结果范围较大，请继续输入") : L10n.format("已显示 %@ · 请继续输入", L10n.fileCount(output.rows.count))
                 updateSearchDisplay(message: prefix + text + suffix, loading: true)
@@ -940,9 +1363,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             }
         }
         searchBusy = false
+        extendingPage = false
         appliedRevision = revision
+        let suggestion = totalMatches == 0 && apps.isEmpty && !scanning
+            ? SearchRecovery.suggestion(for: parseSearch(), otherMatches: allMatches,
+                                        scopedRoot: rootScopePath != nil && roots.count > 1) : nil
         updateSearchDisplay(message: (totalMatches > 0 ? prefix + L10n.fileCount(totalMatches) : empty) + suffix,
-                            otherMatches: totalMatches == 0 && !scanning ? allMatches : 0)
+                            suggestion: suggestion)
+        if let location = returningTo {
+            returningTo = nil
+            restoreViewport(location)
+        }
+        if suspendPrefetch || idleCleanup?.isValid == false { unloadHiddenResults() }
+        scheduleNextPage()
         if let path = pendingPreviewPath, previewPanel?.fileURL.path == path {
             pendingPreviewPath = nil
             navigatePreview(1, loadMore: false)
@@ -954,36 +1387,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         return L10n.format("「%@」中没有匹配项", L10n.text(fileTypeScope.title))
     }
 
-    @objc private func showAllCategories() {
-        typePicker.select(.all)
-        fileTypeChanged(to: .all)
+    @objc private func recoverSearch() {
+        guard let recovery else { return }
+        switch recovery {
+        case .allTypes:
+            typePicker.select(.all)
+            fileTypeChanged(to: .all)
+            return
+        case .clearFilters:
+            applyAdvancedFilters(.init())
+            return
+        case .filename:
+            field.stringValue = "\"\(searchInput)\""
+        case .removeFolder:
+            selectedFolderPath = nil
+            field.stringValue = parseSearch().withoutFolder
+        case .allRoots:
+            rootScopePath = nil
+            refreshScopeMenu()
+            updateIndexProgress()
+        case .addFolder, .authorizePath:
+            chooseFolders()
+            return
+        case .retry:
+            rescan()
+            return
+        }
+        requestSearch(resetLimit: true, keepVisibleResults: false)
+        panel.makeFirstResponder(field)
     }
 
-    func updateSearchDisplay(message: String, loading: Bool = false, otherMatches: Int = 0) {
-        showAllMatches.isHidden = true
-        if otherMatches > 0, fileTypeScope != .all || !searchFilters.types.isEmpty {
-            var remaining = searchFilters
-            remaining.types = []
-            if !searchInput.isEmpty || selectedFolderPath != nil || !remaining.isEmpty {
-                showAllMatches.title = L10n.format("查看全部 %@ 项", L10n.number(otherMatches))
-                showAllMatches.isHidden = false
-            }
-        }
-        summary.stringValue = message
+    func updateSearchDisplay(message: String, loading: Bool = false, suggestion: SearchRecovery? = nil) {
+        recovery = suggestion
+        recoveryButton.isHidden = suggestion == nil
+        recoveryButton.title = suggestion?.title ?? ""
+        resultSummary = suggestion?.message ?? message
+        updateSelectionSummary()
         // Keep the body in the stack so it can absorb the intermediate
         // heights even when there are no results to draw.
         results.isHidden = rows.isEmpty
         updateSearchFooter()
-        let shownFiles = rows.reduce(into: 0) { if case .file = $1 { $0 += 1 } }
-        more.isHidden = shownFiles >= totalMatches || loading
+        // Applications always precede file results. Avoid walking all loaded files on every page.
+        let shownFiles = rows.count - rows.prefix { if case .application = $0 { return true }; return false }.count
+        moreAvailable = !loading && shownFiles < totalMatches
         resizePanel()
         updatePreviewViewport()
     }
 
     private func updateSearchFooter() {
         let mediaTypes: Set<FileTypeScope> = [.image, .video]
-        let mediaScope = mediaTypes.contains(fileTypeScope) ||
-            (fileTypeScope == .all && !searchFilters.types.isEmpty && searchFilters.types.isSubset(of: mediaTypes))
+        let mediaScope = beforeRecent == nil && !resolvingPath && (mediaTypes.contains(fileTypeScope) ||
+            (fileTypeScope == .all && !searchFilters.types.isEmpty && searchFilters.types.isSubset(of: mediaTypes)))
         let showHint = !awaitingReplacement && (showsPreviewGrid || mediaScope) && rows.contains { result in
             if case .file(let entry) = result { return entry.kind != "文件夹" }
             return false
@@ -991,7 +1445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         previewHint.isHidden = !showHint
         updatePreviewHint()
         summary.isHidden = summary.stringValue.isEmpty
-        countRow.isHidden = summary.isHidden && showAllMatches.isHidden && !showHint && indexProgressRow.isHidden
+        countRow.isHidden = summary.isHidden && recoveryButton.isHidden && !showHint && indexProgressRow.isHidden
     }
 
     private var resultsHaveFocus: Bool {
@@ -1020,7 +1474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     func updateFilterChips(_ parsed: ParsedSearchQuery) {
-        let categories = FileCategory.allCases.filter(parsed.categories.contains).map { L10n.text($0.title) }
+        let categories = L10n.typeLabels(parsed)
         typeChip.show(categories.isEmpty ? nil : categories.joined(separator: L10n.language == .english ? ", " : "、"))
         dateChip.show(parsed.date.map(L10n.dateFilterTitle))
         folderChip.show(selectedFolderPath.map(L10n.folderName) ?? parsed.folder.map { L10n.format("目录含 %@", $0) })
@@ -1030,7 +1484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let label = advancedLabels.joined(separator: " · ")
         advancedChip.show(advanced ? label : nil)
         advancedChip.toolTip = advanced ? label : nil
-        filterChips.isHidden = parsed.categories.isEmpty && parsed.date == nil && parsed.folder == nil && selectedFolderPath == nil && !advanced
+        filterChips.isHidden = !parsed.hasTypeTokens && parsed.date == nil && parsed.folder == nil && selectedFolderPath == nil && !advanced
     }
 
     private func updateTypeLabels(_ counts: FileTypeCounts?) {
@@ -1074,33 +1528,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private var directoryFragment: String? {
-        let query = field.stringValue
-        guard let separator = query.firstIndex(where: { $0 == "@" || $0 == "＠" }) else { return nil }
-        let tail = query[query.index(after: separator)...].trimmingCharacters(in: .whitespaces)
-        return tail.hasPrefix("\"") || tail.contains("/") ? nil : tail
+        PathLookup.path(searchInput) == nil ? ParsedSearchQuery.directoryFragment(in: field.stringValue) : nil
     }
 
     private func hideDirectorySuggestions() {
+        guard pendingSuggestions != nil || !suggestionsView.isHidden else { return }
         pendingSuggestions?.cancel()
+        pendingSuggestions = nil
+        suggestionCancellation?.cancel()
+        suggestionCancellation = nil
         suggestionRequest &+= 1
+        guard !suggestionsView.isHidden else { return }
         suggestionsView.isHidden = true
         suggestionsView.show([])
         resizeRefinements()
     }
 
     private func updateDirectorySuggestions() {
-        guard !preparingIndex, let fragment = directoryFragment, filtersView.isHidden, !roots.isEmpty else {
-            if !suggestionsView.isHidden || pendingSuggestions != nil { hideDirectorySuggestions() }
-            return
-        }
-        pendingSuggestions?.cancel()
-        suggestionRequest &+= 1
+        // Retire the displayed buttons before the next debounced query starts.
+        hideDirectorySuggestions()
+        guard !preparingIndex, let fragment = directoryFragment, filtersView.isHidden, !roots.isEmpty else { return }
         let request = suggestionRequest
+        let cancellation = SearchCancellation()
+        suggestionCancellation = cancellation
         let rootPath = rootScopePath
         let allowed = roots.map(\.path)
         let excluded = excludedFolders
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
+            guard let self, !cancellation.cancelled else { return }
             let normalized = FileEntry.normalize(fragment)
             let rootMatches = allowed.filter { path in
                 (rootPath == nil || rootPath == path) &&
@@ -1109,7 +1564,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let indexed: [String]
             let view = self.index.view()
             if let database = self.database, view.databaseReady {
-                indexed = (try? database.directoryCandidates(matching: fragment, within: rootPath, excluding: excluded, limit: 5)) ?? []
+                indexed = (try? database.directoryCandidates(matching: fragment, within: rootPath, excluding: excluded, limit: 5,
+                                                              cancellation: cancellation)) ?? []
             } else {
                 let folders = view.pages.lazy.flatMap(\.entries).filter { entry in
                     entry.kind == "文件夹" && (normalized.isEmpty || entry.searchableName.contains(normalized)) &&
@@ -1126,6 +1582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             DispatchQueue.main.async { [weak self] in
                 guard let self, request == self.suggestionRequest else { return }
                 self.pendingSuggestions = nil
+                self.suggestionCancellation = nil
                 self.suggestionsView.show(Array(candidates.prefix(5)))
                 self.suggestionsView.isHidden = candidates.isEmpty
                 self.resizeRefinements()
@@ -1136,6 +1593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
 
     private func chooseDirectoryCandidate(_ path: String) {
+        if directoryFragment != nil { rememberSearch() }
         selectedFolderPath = path
         if let separator = field.stringValue.firstIndex(where: { $0 == "@" || $0 == "＠" }) {
             field.stringValue = String(field.stringValue[..<separator]).trimmingCharacters(in: .whitespaces)
@@ -1155,9 +1613,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         field.stringValue = parsed.withoutDate
         requestSearch(resetLimit: true)
     }
+    private func updateFolderStatus() {
+        guard let settings, settings.showingFolders, !roots.isEmpty, !folderStatusPending, !preparingIndex else { return }
+        folderStatusPending = true
+        let generation = scanGeneration
+        indexQueue.async { [weak self, index] in
+            let status = index.folderStatus()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.folderStatusPending = false
+                guard generation == self.scanGeneration else { return }
+                self.settings?.updateFolderStatus(status)
+            }
+        }
+    }
+
     func pollIndex() {
         updateOnboardingProgress()
-        guard panel.isVisible else { return }
+        updateFolderStatus()
+        guard panel.isVisible, beforeRecent == nil else { return }
         applicationCatalog.refreshIfStale()
         updateIndexProgress()
         guard !preparingIndex, !roots.isEmpty, hasSearchRequest, !pollInFlight, pending == nil, !searchBusy else { return }
@@ -1177,11 +1651,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                       self.firstPagePending || !view.rebuilding || Date().timeIntervalSince(self.lastAutomatic) >= 1.2 else { return }
                 self.firstPagePending = false
                 self.lastAutomatic = Date()
-                self.performSearch(self.parseSearch(now: now), now: now, view: view)
+                if self.resolvingPath {
+                    if let path = PathLookup.path(self.searchInput) { self.resolvePath(path, refreshing: true) }
+                } else {
+                    self.performSearch(self.parseSearch(now: now), now: now, view: view)
+                }
             }
         }
     }
     private func updateIndexProgress() {
+        guard beforeRecent == nil else { return }
         let wasHidden = indexProgressRow.isHidden
         if !preparingIndex, let completed = index.completedFoldersWhileIndexing(in: rootScopePath) {
             let message = completed == 0 ? L10n.text("正在建立索引…") :
@@ -1194,7 +1673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             indexProgress.stopAnimation(nil)
             indexProgressRow.isHidden = true
         }
-        fileControls.isHidden = roots.isEmpty
+        fileControls.isHidden = roots.isEmpty || resolvingPath
         if wasHidden != indexProgressRow.isHidden {
             updateSearchFooter()
             resizePanel()
@@ -1231,9 +1710,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             item.state = ascending == (index == 0) ? .on : .off
             return item
         } : [])
-        sort.toolTip = order == .kind ? L10n.text("按扩展名分组，同类型内最近修改的文件在前") : order == .relevance ? L10n.text("完整名称优先，其次开头匹配，再按最近修改排列") : nil
+        sort.toolTip = order == .kind ? L10n.text("按扩展名分组，同类型内最近修改的文件在前") : order == .relevance ? L10n.text("优先显示格式和名称更匹配的文件，匹配度相同时最近修改的在前") : nil
     }
-    @objc func showMore() { limit += 100; requestSearch(resetLimit: false) }
+    @objc private func resultScrolled(_ notification: Notification) {
+        scheduleNextPage()
+    }
+
+    private func scheduleNextPage() {
+        guard moreAvailable, !pagingScheduled, !resettingSelection, !searchBusy, pending == nil else { return }
+        pagingScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pagingScheduled = false
+            let clip = self.results.contentView
+            guard self.panel.isVisible, !self.results.isHidden,
+                  ResultPaging.needsNextPage(visible: clip.bounds, height: clip.documentRect.height) else { return }
+            self.showMore()
+        }
+    }
+
+    private func showMore() {
+        guard moreAvailable, !extendingPage, !searchBusy, pending == nil, !awaitingReplacement,
+              !preparingIndex, !resolvingPath, !roots.isEmpty, hasSearchRequest else { return }
+        // Extend the same query without clearing its rows or interrupting selection and copy.
+        extendingPage = true
+        limit += ResultPaging.pageSize
+        let now = Date()
+        performSearch(parseSearch(now: now), now: now)
+    }
     private var scopePaths: [String?] {
         let paths = roots.map { Optional($0.path) }
         return roots.count == 1 ? paths : [nil] + paths
@@ -1244,6 +1748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let paths = scopePaths
         if selection == paths.count { chooseFolders(); return }
         guard paths.indices.contains(selection) else { return }
+        if rootScopePath != paths[selection] || selectedFolderPath != nil { rememberSearch() }
         rootScopePath = paths[selection]
         selectedFolderPath = nil
         refreshScopeMenu()
@@ -1345,8 +1850,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         preparingIndex = true
         firstPagePending = false
         updateTypeLabels(nil)
-        authorizationRow.isHidden = !roots.isEmpty
+        authorizationRow.isHidden = beforeRecent != nil || !roots.isEmpty
         settings?.updateAuthorizedFolders(roots.map(\.path))
+        settings?.updateFolderStatus(nil)
         if roots.isEmpty {
             fileTypeScope = .all
             searchFilters = .init()
@@ -1370,6 +1876,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.scanGeneration == generation else { return }
                 self.preparingIndex = false
+                self.updateFolderStatus()
                 self.updateOnboardingProgress()
                 self.updateIndexProgress()
                 if !self.roots.isEmpty {
@@ -1380,54 +1887,137 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     }
     @objc func rescan() {
         guard !needsOnboarding else { showOnboarding(); return }
+        guard !roots.isEmpty, !preparingIndex, index.completedFoldersWhileIndexing(in: nil) == nil else { return }
         startIndex(forceRebuild: true)
     }
+    private var selectedIndexes: IndexSet {
+        showsPreviewGrid ? IndexSet(previewGrid.selectionIndexPaths.map(\.item)) : table.selectedRowIndexes
+    }
+
+    private var selectedResults: [LauncherResult] {
+        guard !awaitingReplacement else { return [] }
+        return selectedIndexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
+    }
+
     var selectedResult: LauncherResult? {
-        let row = showsPreviewGrid ? previewGrid.selectionIndexPaths.first?.item ?? -1 : table.selectedRow
-        return rows.indices.contains(row) ? rows[row] : nil
+        let selected = selectedResults
+        return selected.count == 1 ? selected.first : nil
+    }
+
+    private func updateSelectionSummary() {
+        guard !resettingSelection else { return }
+        let indexes = awaitingReplacement ? IndexSet() : selectedIndexes
+        summary.stringValue = indexes.count > 1 ? SelectionSummary.text(rows: rows, indexes: indexes) : resultSummary
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) { updateSelectionSummary() }
+
+    func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+        updateSelectionSummary()
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
+        updateSelectionSummary()
     }
 
     @objc private func resultModeChanged() {
         let showGrid = resultMode.selectedSegment == 1
         guard showGrid != showsPreviewGrid else { return }
-        let selected = selectedResult?.path
+        let indexes = selectedIndexes
         showsPreviewGrid = showGrid
         results.documentView = showGrid ? previewGrid : table
         updateSearchFooter()
         resizePanel()
         updatePreviewViewport()
-        reloadResults(preserving: selected, revealSelection: true)
-        panel.makeFirstResponder(showGrid && !rows.isEmpty ? previewGrid : field)
+        reloadResults(indexes: indexes, revealSelection: true)
+        if rows.isEmpty { panel.makeFirstResponder(field) }
+        else { panel.makeFirstResponder(showGrid ? previewGrid : table) }
     }
 
-    private func reloadResults(preserving path: String? = nil, revealSelection: Bool = false) {
-        let preservedRow = path.flatMap { wanted in rows.firstIndex { $0.path == wanted } }
-        let row = preservedRow ?? 0
+    private func reloadResults(indexes previous: IndexSet, revealSelection: Bool = false) {
+        resettingSelection = true
+        defer { resettingSelection = false; updateSelectionSummary() }
+        var indexes = previous
+        let newSelection = indexes.isEmpty
+        if newSelection && !rows.isEmpty { indexes.insert(0) }
         if showsPreviewGrid {
             previewGrid.reloadData()
-            if preservedRow == nil {
-                let viewport = results.contentView
-                viewport.scroll(to: .zero)
-                results.reflectScrolledClipView(viewport)
-            }
-            let item = IndexPath(item: row, section: 0)
-            previewGrid.selectionIndexPaths = rows.isEmpty ? [] : [item]
-            if revealSelection && !rows.isEmpty {
-                previewGrid.scrollToItems(at: [item], scrollPosition: .nearestVerticalEdge)
+            previewGrid.selectionIndexPaths = Set(indexes.map { IndexPath(item: $0, section: 0) })
+            if revealSelection, let first = indexes.first {
+                previewGrid.scrollToItems(at: [IndexPath(item: first, section: 0)], scrollPosition: .nearestVerticalEdge)
             }
         } else {
             table.reloadData()
-            table.selectRowIndexes(rows.isEmpty ? [] : IndexSet(integer: row), byExtendingSelection: false)
-            if revealSelection && !rows.isEmpty { table.scrollRowToVisible(row) }
+            table.selectRowIndexes(indexes, byExtendingSelection: false)
+            if revealSelection, let first = indexes.first { table.scrollRowToVisible(first) }
+        }
+        if newSelection {
+            results.contentView.scroll(to: .zero)
+            results.reflectScrolledClipView(results.contentView)
         }
     }
 
-    private func replaceResults(_ newRows: [LauncherResult], total: Int, preserveSelection: Bool = true) {
-        let selected = preserveSelection ? selectedResult?.path : nil
+    private func restoreViewport(_ location: SearchLocation) {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let clip = results.contentView
+        if showsPreviewGrid { previewGrid.layoutSubtreeIfNeeded() }
+        if location.grid != showsPreviewGrid {
+            if let row = selectedIndexes.first {
+                if showsPreviewGrid { previewGrid.scrollToItems(at: [IndexPath(item: row, section: 0)], scrollPosition: .nearestVerticalEdge) }
+                else { table.scrollRowToVisible(row) }
+            }
+            return
+        }
+        clip.scroll(to: NSPoint(x: 0, y: min(location.offset, max(0, clip.documentRect.height - clip.bounds.height))))
+        results.reflectScrolledClipView(clip)
+    }
+
+    private func appendResults(_ added: [LauncherResult], total: Int) {
+        let previousCount = rows.count
+        rows.append(contentsOf: added)
+        totalMatches = total
+        guard !added.isEmpty else { return }
+        if showsPreviewGrid {
+            let indexes = (previousCount..<rows.count).map { IndexPath(item: $0, section: 0) }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                previewGrid.insertItems(at: Set(indexes))
+            }
+        } else {
+            table.noteNumberOfRowsChanged()
+        }
+    }
+
+    private func replaceResults(_ newRows: [LauncherResult], total: Int, preserveSelection: Bool = true,
+                                restoredIndexes: IndexSet? = nil) {
+        nextPage = nil
+        if extendingPage, !rows.isEmpty, newRows.count > rows.count,
+           zip(rows, newRows).allSatisfy({ old, new in
+               if case .file(let lhs) = old, case .file(let rhs) = new { return lhs == rhs }
+               return old.path == new.path
+           }) {
+            appendResults(Array(newRows.dropFirst(rows.count)), total: total)
+            return
+        }
+        if preserveSelection, !resetSelectionOnNextPage, !awaitingReplacement, returningTo == nil,
+           rows == newRows {
+            totalMatches = total
+            return
+        }
+        let paths = restoredIndexes == nil && preserveSelection && !resetSelectionOnNextPage
+            ? Set(selectedIndexes.compactMap { rows.indices.contains($0) ? rows[$0].path : nil }) : []
+        resetSelectionOnNextPage = false
         awaitingReplacement = false
         rows = newRows
         totalMatches = total
-        reloadResults(preserving: selected)
+        var indexes = restoredIndexes ?? IndexSet()
+        if !paths.isEmpty {
+            for i in rows.indices where paths.contains(rows[i].path) {
+                indexes.insert(i)
+                if indexes.count == paths.count { break }
+            }
+        }
+        reloadResults(indexes: indexes)
         // Background index updates and pagination may replace the current page.
         if let previewPanel, !rows.contains(where: { $0.path == previewPanel.fileURL.path }) {
             previewPanel.close()
@@ -1446,15 +2036,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let card = collectionView.makeItem(withIdentifier: PreviewCard.identifier, for: indexPath) as! PreviewCard
-        card.show(rows[indexPath.item], roots: roots)
+        card.show(rows[indexPath.item], roots: thumbnailsPaused ? [] : roots)
         return card
     }
 
+    private func canTransfer(_ indexes: IndexSet) -> Bool {
+        guard !awaitingReplacement, indexes.allSatisfy(rows.indices.contains) else { return false }
+        let valid = FileTransfer.urls(for: indexes.map { rows[$0] }, roots: roots.map(\.path)) != nil
+        if !valid { showTransferError() }
+        return valid
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, canDragItemsAt indexPaths: Set<IndexPath>,
+                        with event: NSEvent) -> Bool {
+        canTransfer(IndexSet(indexPaths.map(\.item)))
+    }
+
     private func fileDragWriter(at row: Int) -> NSPasteboardWriting? {
-        guard !awaitingReplacement, rows.indices.contains(row),
-              case .file(let file) = rows[row], file.kind != "文件夹",
-              let url = authorizedLocalURL(for: file.path) else { return nil }
-        return url as NSURL
+        guard !awaitingReplacement, rows.indices.contains(row) else { return nil }
+        return FileTransfer.urls(for: [rows[row]], roots: roots.map(\.path))?.first
+    }
+
+    private func showCopyConfirmation(_ message: String) {
+        summary.stringValue = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.summary.stringValue == message else { return }
+            self.updateSelectionSummary()
+        }
+    }
+
+    private func showTransferError() {
+        summary.stringValue = L10n.text("请选择可用的本地文件，移除文件夹或应用")
+    }
+
+    private func copySelectedFiles() {
+        guard resultsHaveFocus else { return }
+        copyFiles(selectedResults)
+    }
+
+    private func copyFiles(_ selection: [LauncherResult]) {
+        guard !awaitingReplacement, !selection.isEmpty else { return }
+        switch FileTransfer.copy(selection, roots: roots.map(\.path), to: .general) {
+        case .copied:
+            recordFiles(selection.prefix(RecentFiles.limit).map(\.path), generation: recentFiles.generation)
+            showCopyConfirmation(selection.count == 1 ? L10n.text("已复制文件") :
+                L10n.format("已复制 %@ 个文件", L10n.number(selection.count)))
+        case .unavailable: showTransferError()
+        case .failed: summary.stringValue = L10n.text("无法复制文件，请重试")
+        }
+    }
+
+    // Keep a single Swift snapshot for both commands. Passing the arrays
+    // directly to AppKit bridges every path and result to Objective-C.
+    private final class MenuSelection {
+        let rows: [LauncherResult]
+        init(_ rows: [LauncherResult]) { self.rows = rows }
+    }
+
+    @objc private func copyContextFiles(_ item: NSMenuItem) {
+        guard let selection = (item.representedObject as? MenuSelection)?.rows else { return }
+        copyFiles(selection)
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
@@ -1464,6 +2105,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
         guard indexPath.section == 0 else { return nil }
         return fileDragWriter(at: indexPath.item)
+    }
+
+    // Capture the dragged rows before losing focus resets the result list.
+    private func beginFileDrag(_ indices: IndexSet) {
+        draggedFiles = nil
+        guard recentFiles.enabled, !awaitingReplacement, !indices.isEmpty else { return }
+        var paths: [String] = []
+        for i in indices.prefix(RecentFiles.limit) {
+            guard rows.indices.contains(i), case .file(let file) = rows[i], file.kind != "文件夹" else { return }
+            paths.append(file.path)
+        }
+        draggedFiles = (paths, recentFiles.generation)
+    }
+
+    private func finishFileDrag(_ operation: NSDragOperation) {
+        defer { draggedFiles = nil }
+        guard operation.contains(.copy), let drag = draggedFiles else { return }
+        recordFiles(drag.paths, generation: drag.generation)
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                   willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
+        beginFileDrag(rowIndexes)
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                   endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        finishFileDrag(operation)
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
+                        willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
+        beginFileDrag(IndexSet(indexPaths.map(\.item)))
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
+                        endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
+        finishFileDrag(operation)
     }
 
     @objc private func tableDoubleClick() {
@@ -1497,9 +2176,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 return
             }
             let transition = panelTransition
+            let generation = recentFiles.generation
             NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
                 DispatchQueue.main.async {
-                    guard let self, self.panelTransition == transition else { return }
+                    guard let self else { return }
+                    // Opening the file can deactivate the panel before this completion.
+                    if error == nil, entry.kind != "文件夹" {
+                        self.recordFiles([entry.path], generation: generation)
+                    }
+                    guard self.panelTransition == transition else { return }
                     if error == nil { self.dismissPanel() }
                     else { self.updateSearchDisplay(message: L10n.text("无法打开此本地文件")) }
                 }
@@ -1511,7 +2196,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         revealInFinder(path: path)
     }
     private func revealInFinder(path: String) {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        let regularFile = authorizedLocalURL(for: path) != nil
+        if regularFile {
+            let generation = recentFiles.generation
+            guard NSWorkspace.shared.selectFile(path, inFileViewerRootedAtPath: "") else {
+                updateSearchDisplay(message: L10n.text("无法在访达中显示此文件"))
+                return
+            }
+            recordFiles([path], generation: generation)
+        } else if authorizedLocalURL(for: path, directory: true) != nil ||
+                    applications.contains(where: { $0.path == path }) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        } else {
+            updateSearchDisplay(message: L10n.text("无法在访达中显示此文件"))
+            return
+        }
         dismissPanel()
     }
     @objc private func previewSelected() {
@@ -1521,6 +2220,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func handleSearchKey(_ event: NSEvent) -> Bool {
         guard (panel.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        if (beforeRecent != nil || !history.isEmpty), !previewShortcut.matches(event), event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+           event.charactersIgnoringModifiers == "[" {
+            if !event.isARepeat { goBack() }
+            return true
+        }
         if previewShortcut.matches(event) { return handlePreviewShortcut(isRepeat: event.isARepeat) }
         if resultsHaveFocus,
            event.specialKey == .upArrow || event.specialKey == .downArrow ||
@@ -1530,6 +2234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         guard let modifiers = event.resultReturnModifiers, suggestionsView.isHidden,
               let responder = panel.firstResponder,
               responder === table || responder === previewGrid || responder === field.currentEditor() else { return false }
+        if pendingSuggestions != nil && responder === field.currentEditor() { return true }
         if !event.isARepeat { performSelected(alternate: modifiers == .shift) }
         return true
     }
@@ -1589,20 +2294,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         var row = current + direction
         while rows.indices.contains(row) {
             if case .file(let file) = rows[row], file.kind != "文件夹",
-               let url = authorizedLocalURL(for: file.path) {
+               let local = LocalFiles.authorizedFile(at: file.path, roots: roots.map(\.path)) {
                 panel.resetPreviewPointerIntent()
                 restoreResultFocus = true
                 selectPreviewRow(row)
-                window.showFile(url)
+                window.showFile(local.url, image: window.images.image(for: file.path, metadata: local.metadata))
+                prepareAdjacentImages(window, row: row)
                 return
             }
             row += direction
         }
         // Grow the page once per keystroke, never scan an unbounded set of folders.
-        if direction > 0, loadMore, !more.isHidden, !searchBusy, pending == nil {
-            showMore()
+        if direction > 0, loadMore, moreAvailable, pending == nil {
+            if !searchBusy { showMore() }
             pendingPreviewPath = window.fileURL.path
         }
+    }
+
+    private func releaseSearchCache() {
+        searchQueue.async { [database] in database?.releaseSearchCache() }
+    }
+
+    // Keep the normal hotkey path warm. Large hidden lists retain only the
+    // location needed to re-run the live query and restore selection/scroll.
+    private func unloadHiddenResults() {
+        guard !panelRequestedVisible, !panel.isVisible, beforeRecent == nil, !resolvingPath,
+              !searchBusy, pending == nil, !awaitingReplacement, hasSearchRequest,
+              rows.count > (suspendPrefetch ? ResultPaging.pageSize : 2000) else { return }
+        suspendedLocation = currentLocation()
+        appliedRevision = nil
+        moreAvailable = false
+        replaceResults([], total: 0, preserveSelection: false)
+    }
+
+    private func setMemoryPressure(_ high: Bool) {
+        suspendPrefetch = high
+        if high {
+            unloadHiddenResults()
+            if let previewPanel { resetPreviewImages(previewPanel) }
+            releaseSearchCache()
+            if panelRequestedVisible || panel.isVisible { PreviewCard.releaseCachedThumbnails() }
+            else { pauseHiddenThumbnails() }
+        }
+    }
+
+    // A cancelled refinement must not leave a low-resolution frame on screen.
+    private func resetPreviewImages(_ window: FilePreviewPanel) {
+        window.images.clear()
+        if window.displayedBitmap != nil, let url = authorizedLocalURL(for: window.fileURL.path) {
+            window.showFile(url)
+        }
+    }
+
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        guard let window = notification.object as? FilePreviewPanel, window === previewPanel else { return }
+        resetPreviewImages(window)
+    }
+
+    private func prepareAdjacentImages(_ window: FilePreviewPanel, row: Int) {
+        guard !suspendPrefetch else { return }
+        window.prepareImages(neighbors: PreviewImages.neighbors(in: rows, at: row), roots: roots.map(\.path))
     }
 
     private func previewFile(path: String) {
@@ -1612,9 +2363,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         pendingPreviewPath = nil
         restoreResultFocus = resultsHaveFocus
-        if let row = rows.firstIndex(where: { $0.path == path }) { selectPreviewRow(row) }
+        guard let row = rows.firstIndex(where: { $0.path == path }) else { return }
+        selectPreviewRow(row)
         if let previewPanel {
             previewPanel.showFile(url)
+            prepareAdjacentImages(previewPanel, row: row)
             previewPanel.makeKeyAndOrderFront(nil)
             return
         }
@@ -1626,6 +2379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         window.collectionBehavior = panel.collectionBehavior
         previewPanel = window
         layoutPreview(window)
+        prepareAdjacentImages(window, row: row)
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -1639,6 +2393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         let x = min(rightOfSearch, area.maxX - width)
         let top = min(area.maxY, max(panel.frame.maxY, area.minY + height))
         let previewFrame = NSRect(x: x, y: top - height, width: width, height: height)
+        if window.frame.size != previewFrame.size && window.isVisible { resetPreviewImages(window) }
         if window.frame != previewFrame { window.setFrame(previewFrame, display: window.isVisible) }
     }
 
@@ -1647,28 +2402,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         revealInFinder(path: window.fileURL.path)
     }
     @objc func copyPath() {
-        guard !awaitingReplacement, let selectedResult else { return }
-        copyResultPath(selectedResult.path)
+        copyResultPaths(selectedResults.map(\.path))
     }
 
     @objc private func copyContextPath(_ item: NSMenuItem) {
-        guard let path = item.representedObject as? String else { return }
-        copyResultPath(path)
+        guard let paths = (item.representedObject as? MenuSelection)?.rows.map(\.path) else { return }
+        copyResultPaths(paths)
     }
 
-    private func copyResultPath(_ path: String) {
+    private func copyResultPaths(_ paths: [String]) {
+        guard !awaitingReplacement, !paths.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(path, forType: .string)
-        summary.stringValue = L10n.text("已复制路径")
+        NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+        showCopyConfirmation(L10n.text("已复制路径"))
     }
 
     @objc private func searchInFolder(_ item: NSMenuItem) {
         guard !awaitingReplacement, let path = item.representedObject as? String else { return }
-        guard authorizedLocalURL(for: path, directory: true) != nil else {
+        guard let root = ScanRoot.covering(path, in: roots, preferring: rootScopePath),
+              authorizedLocalURL(for: path, directory: true) != nil else {
             updateSearchDisplay(message: L10n.text("此文件夹已移动或无法访问"))
             return
         }
         // Start a new query inside the folder. A folder-only filter would hide its files.
+        rememberSearch()
+        // An explicit path can point outside the selected root. Keep All Folders
+        // or a compatible scope, otherwise enter the nearest authorized root.
+        if rootScopePath != nil && rootScopePath != root.path {
+            rootScopePath = root.path
+            refreshScopeMenu()
+            updateIndexProgress()
+        }
         field.stringValue = ""
         fileTypeScope = .all
         searchFilters = .init()
@@ -1678,15 +2442,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         chooseDirectoryCandidate(path)
     }
 
+    private var contextGeneration: UInt = 0
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === table.menu else { return }
+        // AppKit can close the menu before dispatching the chosen action.
+        let generation = contextGeneration
+        DispatchQueue.main.async { [weak self, weak menu] in
+            guard let self, self.contextGeneration == generation else { return }
+            menu?.items.forEach { $0.representedObject = nil }
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         if menu === statusItem?.menu {
             updateStatusMenuShortcut(menu)
             return
         }
-        if !showsPreviewGrid, table.clickedRow >= 0 {
+        contextGeneration &+= 1
+        if !showsPreviewGrid, table.clickedRow >= 0, !table.selectedRowIndexes.contains(table.clickedRow) {
             table.selectRowIndexes(IndexSet(integer: table.clickedRow), byExtendingSelection: false)
         }
-        let result = awaitingReplacement ? nil : selectedResult
+        let selection = selectedResults
+        let snapshot = MenuSelection(selection)
+        let result = selection.count == 1 ? selection.first : nil
+        recentRemoval?.isHidden = beforeRecent == nil || selection.isEmpty
+        recentRemoval?.representedObject = beforeRecent == nil ? nil : Set(selection.map(\.path))
+        if let files = menu.items.first(where: { $0.action == #selector(copyContextFiles(_:)) }) {
+            files.title = selection.count > 1 ? L10n.format("复制 %@ 个文件", L10n.number(selection.count)) : L10n.text("复制文件")
+            files.isHidden = selection.isEmpty || !selection.allSatisfy {
+                if case .file(let file) = $0 { return file.kind != "文件夹" }
+                return false
+            }
+            files.representedObject = files.isHidden ? nil : snapshot
+        }
         if let open = menu.item(at: 0) {
             open.representedObject = result
             open.isHidden = result == nil
@@ -1698,8 +2487,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         reveal?.representedObject = result?.path
         reveal?.isHidden = result == nil
         let copy = menu.item(withTitle: L10n.text("复制完整路径"))
-        copy?.representedObject = result?.path
-        copy?.isHidden = result == nil
+        copy?.representedObject = selection.isEmpty ? nil : snapshot
+        copy?.isHidden = selection.isEmpty
         let preview = menu.item(withTitle: L10n.text("快速查看"))
         let folder = menu.item(withTitle: L10n.text("在此文件夹中搜索"))
         preview?.representedObject = nil
@@ -1714,7 +2503,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     private func updateStatusMenuShortcut(_ menu: NSMenu) {
         guard let search = menu.item(at: 0) else { return }
-        let title = L10n.text("呼出搜索")
+        let title = L10n.text("呼出搜索") + (Bundle.main.bundleIdentifier?.contains(".transfer-preview.") == true ? " · " + L10n.text("体验版") : "")
         guard let shortcut = activeShortcut else {
             search.attributedTitle = nil
             search.title = title
@@ -1754,7 +2543,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
                 self.pickFolders(in: window)
             }
             controller.onRemoveFolder = { [weak self] path in self?.revokeFolders([path]) }
-            controller.onDiagnostics = { [weak self] in self?.showIssues() }
+            controller.onShowFolders = { [weak self] in
+                self?.startPolling()
+                self?.updateFolderStatus()
+            }
+            controller.onRefreshIndex = { [weak self] in self?.rescan() }
             controller.onClearDirectoryAuthorization = { [weak self] in self?.confirmClearDirectoryAuthorization() }
             controller.onEditExcludedFolders = { [weak self] in self?.editExcludedFolders() }
             settings = controller
@@ -1765,6 +2558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         NSApp.activate(ignoringOtherApps: true)
         settings?.showWindow(nil)
         settings?.window?.makeKeyAndOrderFront(nil)
+        if settings?.showingFolders == true { startPolling() }
     }
     private func setShortcutRecording(_ recording: Bool) {
         editingShortcut = recording
@@ -1788,6 +2582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             let names = input.stringValue.components(separatedBy: CharacterSet(charactersIn: ",，"))
             self.excludedFolders = ParsedSearchQuery.cleanFolderNames(names)
             UserDefaults.standard.set(self.excludedFolders, forKey: Self.excludedFoldersKey)
+            self.recentFiles.retainAuthorized(roots: self.roots.map(\.path), excluded: self.excludedFolders)
             self.settings?.updateExcludedFolders(self.excludedFolders)
             self.updateTypeLabels(nil)
             self.requestSearch(resetLimit: true)
@@ -1823,50 +2618,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         updateSearchFooter()
         return true
     }
-    func showIssues() {
-        guard let window = settings?.window else { return }
-        let dialog = NSAlert()
-        dialog.messageText = L10n.text("搜索诊断")
-        if preparingIndex {
-            dialog.informativeText = L10n.text("正在同步")
-            dialog.addButton(withTitle: L10n.text("完成"))
-            dialog.beginSheetModal(for: window)
-            return
-        }
-        let view = index.view()
-        let panelLatency = lastPanelPresentationMilliseconds > 0
-            ? L10n.format(" · 窗口准备 %@ ms", String(Int(lastPanelPresentationMilliseconds.rounded()))) : ""
-        let hotkeyState = L10n.format(" · 快捷键 %@ 次（显示 %@ / 收起 %@）", L10n.number(hotkeyEventCount),
-                                     L10n.number(hotkeyShowCount), L10n.number(hotkeyHideCount))
-        let storageState = database.map { " · SQLite \(ByteCountFormatter.string(fromByteCount: $0.storageBytes, countStyle: .file))" }
-            ?? L10n.text(" · 内存降级")
-        let queryTiming = lastDatabaseSearchMilliseconds > 0
-            ? L10n.format(" · 结果 %@ ms / 总数 %@ ms", String(Int(lastDatabaseSearchMilliseconds.rounded())),
-                          String(Int(lastDatabaseCountMilliseconds.rounded()))) : ""
-        if roots.isEmpty {
-            dialog.informativeText = L10n.text("尚未授权目录。请在「文件夹」中添加目录。") + storageState + panelLatency + hotkeyState
-        } else {
-            let state = view.scanning ? (view.rebuilding ? L10n.text("正在建库") : L10n.text("正在同步")) : view.errorCount > 0 ? L10n.text("有访问提示") : L10n.text("索引已就绪")
-            dialog.informativeText = L10n.format("%@ · 已收录 %@ 项", state, L10n.number(view.count)) + storageState + queryTiming + panelLatency + hotkeyState
-        }
-        dialog.addButton(withTitle: L10n.text("完成"))
-        let canRefresh = !roots.isEmpty && !view.scanning
-        if canRefresh { dialog.addButton(withTitle: L10n.text("刷新索引")) }
-        if !roots.isEmpty {
-            let details = NSTextView(frame: NSRect(x: 0, y: 0, width: 395, height: 125))
-            details.isEditable = false; details.font = .systemFont(ofSize: 12)
-            let issues = view.errorCount > 0 ? "\n\n" + L10n.format("访问提示（%@ 处）", L10n.number(view.errorCount)) + "\n" + view.errors.map(L10n.diagnostic).joined(separator: "\n") : ""
-            let storageIssue = databaseError.map { "\n\n" + L10n.text("SQLite 已降级") + "\n" + L10n.diagnostic($0) } ?? ""
-            details.string = L10n.text("搜索范围") + "\n" + roots.map(\.path).joined(separator: "\n") + issues + storageIssue
-            details.isVerticallyResizable = true; details.autoresizingMask = [.width]
-            let scroll = NSScrollView(frame: details.frame)
-            scroll.documentView = details; scroll.hasVerticalScroller = true
-            dialog.accessoryView = scroll
-        }
-        dialog.beginSheetModal(for: window) { [weak self] response in
-            if canRefresh && response == .alertSecondButtonReturn { self?.rescan() }
-        }
-    }
     func alert(_ title: String, _ detail: String) { let a = NSAlert(); a.messageText = title; a.informativeText = detail; a.runModal() }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1878,7 +2629,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
             cell.showApplication(entry)
         case .file(let entry):
             let detail: String
-            if order == .size {
+            if beforeRecent != nil, let record = recentFiles.entries.first(where: { $0.path == entry.path }) {
+                detail = formatter.string(from: record.used)
+            } else if order == .size {
                 detail = entry.sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
                     ?? (entry.kind == "文件夹" ? "" : L10n.text("大小未知"))
             } else {
@@ -1889,7 +2642,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         }
         return cell
     }
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ResultRow() }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let id = NSUserInterfaceItemIdentifier("result-row")
+        let view = tableView.makeView(withIdentifier: id, owner: self) as? ResultRow ?? ResultRow()
+        view.identifier = id
+        return view
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showPanel(); return true }
 }
 

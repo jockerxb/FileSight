@@ -357,5 +357,8 @@ final class DirectorySuggestionsView: NSStackView {
         }
     }
 
-    @objc private func choose(_ button: NSButton) { onChoose?(paths[button.tag]) }
+    @objc private func choose(_ button: NSButton) {
+        guard buttons.indices.contains(button.tag), buttons[button.tag] === button else { return }
+        onChoose?(paths[button.tag])
+    }
 }

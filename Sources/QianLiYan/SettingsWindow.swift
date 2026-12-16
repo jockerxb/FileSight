@@ -2,6 +2,7 @@ import AppKit
 import Carbon
 import ServiceManagement
 import UpdateKit
+import SearchCore
 
 enum LoginLaunch {
     static var isLoginEvent: Bool {
@@ -145,7 +146,11 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private var currentPage = Page.general
     private let folderRowHeight: CGFloat = 45
     private let folderFooter = NSStackView()
-    private let folderCount = NSTextField(labelWithString: "")
+    private let folderCount = FolderText(labelWithString: "")
+    private let refreshIndex = NSButton()
+    private var folderStatus: FileIndex.FolderStatus?
+    private var warningButtons: [NSButton] = []
+    var showingFolders: Bool { currentPage == .folders && window?.isVisible == true }
     private let excludedSummary = FolderText(labelWithString: "")
     private let languagePicker = NSPopUpButton()
     private let languageHint = NSTextField(labelWithString: L10n.text("重新打开千里眼后生效"))
@@ -175,7 +180,8 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     var onRecording: ((Bool) -> Void)?
     var onAddFolders: (() -> Void)?
     var onRemoveFolder: ((String) -> Void)?
-    var onDiagnostics: (() -> Void)?
+    var onShowFolders: (() -> Void)?
+    var onRefreshIndex: (() -> Void)?
     var onClearDirectoryAuthorization: (() -> Void)?
     var onEditExcludedFolders: (() -> Void)?
 
@@ -228,8 +234,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         loginSettings.isHidden = true
         let loginLabel = Self.label("登录时启动", hint: loginHint)
 
-        let diagnosticButton = NSButton(title: L10n.text("查看诊断"), target: self, action: #selector(showDiagnostics))
-        let diagnosticHint = NSTextField(labelWithString: L10n.text("排查文件未出现在搜索结果中的原因"))
         let exclusionsButton = NSButton(title: L10n.text("编辑…"), target: self, action: #selector(editExcludedFolders))
         exclusionsButton.setAccessibilityLabel(L10n.text("编辑排除目录…"))
         let addFolders = NSButton(title: L10n.text("添加目录…"), target: self, action: #selector(addFolderAuthorization))
@@ -258,7 +262,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         resetUpdate()
 
         let controls: [NSControl] = [languagePicker, fileActionPicker, shortcutValue, previewShortcutValue,
-                                     diagnosticButton, exclusionsButton, addFolders, updateButton]
+                                     exclusionsButton, addFolders, updateButton]
         let controlWidth: CGFloat = L10n.language == .english ? 155 : 122
         for control in controls {
             control.widthAnchor.constraint(equalToConstant: controlWidth).isActive = true
@@ -282,7 +286,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             ]),
             Self.page(.advanced, rows: [
                 Self.group([
-                    Self.setting("stethoscope", Self.label("搜索诊断", hint: diagnosticHint), diagnosticButton),
                     Self.setting("arrow.triangle.2.circlepath", updateLabel, updateButton)
                 ], height: 56),
                 Self.row([gitHub, NSView()])
@@ -401,6 +404,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         shortcutValue.cancelRecording()
         previewShortcutValue.cancelRecording()
         currentPage = page
+        if page == .folders { onShowFolders?() }
         for (index, view) in pages.enumerated() { view.isHidden = index != page.rawValue }
         updateSelectionStyles()
     }
@@ -412,7 +416,14 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private func configureFolderList() {
         folderCount.font = .systemFont(ofSize: 11)
         folderCount.textColor = .secondaryLabelColor
-        let summary = Self.row([folderCount, NSView(), clearDirectoryAuthorization])
+        folderCount.lineBreakMode = .byTruncatingTail
+        refreshIndex.title = L10n.text("刷新索引")
+        refreshIndex.bezelStyle = .rounded
+        refreshIndex.target = self
+        refreshIndex.action = #selector(requestRefresh)
+        refreshIndex.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let summary = Self.row([folderCount, refreshIndex, clearDirectoryAuthorization])
+        folderCount.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let divider = NSBox()
         divider.boxType = .separator
         folderFooter.orientation = .vertical
@@ -448,6 +459,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     func updateAuthorizedFolders(_ paths: [String]) {
         guard paths != authorizedPaths else { return }
         authorizedPaths = paths
+        folderStatus = nil
         renderAuthorizedFolders()
     }
 
@@ -462,6 +474,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             folderRows.removeArrangedSubview(row)
             row.removeFromSuperview()
         }
+        warningButtons.removeAll()
         let names = L10n.folderLabels(for: authorizedPaths)
         let rows = authorizedPaths.enumerated().map { index, path -> NSView in
             let name = names[path] ?? L10n.folderName(path)
@@ -495,7 +508,17 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
             case "~/Pictures": symbol = "photo"
             default: symbol = "folder"
             }
-            let row = Self.setting(symbol, labels, button, tint: Self.accent)
+            let warning = NSButton(title: L10n.text("部分未收录"), target: self, action: #selector(showFolderWarning(_:)))
+            warning.isBordered = false
+            warning.font = .systemFont(ofSize: 11, weight: .medium)
+            warning.contentTintColor = .systemOrange
+            warning.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+            warning.imagePosition = .imageLeading
+            warning.tag = index
+            warning.isHidden = true
+            warning.setAccessibilityLabel(L10n.format("查看「%@」未收录的原因", name))
+            warningButtons.append(warning)
+            let row = Self.setting(symbol, labels, Self.row([warning, button]), tint: Self.accent)
             row.toolTip = path
             return row
         }
@@ -510,8 +533,64 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         folderHeight?.constant = CGFloat(min(count, 4)) * folderRowHeight
         folderDocument.frame.size = NSSize(width: folderScroll.contentSize.width, height: CGFloat(count) * folderRowHeight)
         folderScroll.contentView.scroll(to: .zero)
-        folderFooter.isHidden = authorizedPaths.count < 2
-        folderCount.stringValue = L10n.format("已授权 %@ 个目录", L10n.number(authorizedPaths.count))
+        folderFooter.isHidden = authorizedPaths.isEmpty
+        clearDirectoryAuthorization.isHidden = authorizedPaths.count < 2
+        renderFolderStatus()
+    }
+
+    func updateFolderStatus(_ status: FileIndex.FolderStatus?) {
+        guard folderStatus != status else { return }
+        folderStatus = status
+        renderFolderStatus()
+    }
+
+    private func renderFolderStatus() {
+        let busy = folderStatus?.scanning ?? true
+        refreshIndex.isEnabled = !authorizedPaths.isEmpty && !busy
+        let message: String
+        if let status = folderStatus {
+            if status.failed {
+                message = L10n.text("索引更新失败，请重试")
+            } else if status.watchFailed && !busy {
+                message = L10n.text("自动更新已暂停，请手动刷新")
+            } else {
+                message = L10n.format(busy ? "收录中 · %@ 项" : "已收录 %@ 项", L10n.number(status.items))
+            }
+        } else {
+            message = L10n.text("正在同步")
+        }
+        folderCount.stringValue = message
+        folderCount.toolTip = message
+        for button in warningButtons {
+            let issues = folderStatus?.warnings(in: authorizedPaths[button.tag]) ?? []
+            button.isHidden = issues.isEmpty
+            button.toolTip = issues.first.map(L10n.diagnostic)
+        }
+    }
+
+    @objc private func requestRefresh() {
+        guard refreshIndex.isEnabled else { return }
+        onRefreshIndex?()
+    }
+
+    @objc private func showFolderWarning(_ sender: NSButton) {
+        guard let window, authorizedPaths.indices.contains(sender.tag),
+              let issues = folderStatus?.warnings(in: authorizedPaths[sender.tag]), !issues.isEmpty else { return }
+        let dialog = NSAlert()
+        dialog.messageText = L10n.format("「%@」有部分内容未收录", L10n.folderName(authorizedPaths[sender.tag]))
+        dialog.informativeText = L10n.text("请检查目录权限或下载云端文件，然后刷新索引。")
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 110))
+        let details = NSTextView(frame: scroll.bounds)
+        details.isEditable = false
+        details.font = .systemFont(ofSize: 12)
+        details.string = issues.map(L10n.diagnostic).joined(separator: "\n")
+        details.isVerticallyResizable = true
+        details.autoresizingMask = [.width]
+        scroll.hasVerticalScroller = true
+        scroll.documentView = details
+        dialog.accessoryView = scroll
+        dialog.addButton(withTitle: L10n.text("完成"))
+        dialog.beginSheetModal(for: window)
     }
 
     @objc private func addFolderAuthorization() { onAddFolders?() }
@@ -639,6 +718,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        if currentPage == .folders { onShowFolders?() }
         refreshLoginItem()
         updateSelectionStyles()
     }
@@ -702,7 +782,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         shortcutValue.cancelRecording()
         previewShortcutValue.cancelRecording()
     }
-    @objc private func showDiagnostics() { onDiagnostics?() }
     @objc private func clearAuthorization() { onClearDirectoryAuthorization?() }
     @objc private func openGitHub() {
         openProjectPage("https://github.com/jockerxb/FileSight")
@@ -710,6 +789,9 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
 
     @objc private func openUserGuide() {
         let language = L10n.language == .english ? "en" : "zh-CN"
+        // A preview build can include its own guide before the changes reach GitHub.
+        if let guide = Bundle.main.url(forResource: "USER_GUIDE.\(language)", withExtension: "html"),
+           NSWorkspace.shared.open(guide) { return }
         openProjectPage("https://github.com/jockerxb/FileSight/blob/main/docs/USER_GUIDE.\(language).md")
     }
 
