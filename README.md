@@ -4,6 +4,8 @@
 
 <p align="center"><b>简体中文</b> · <a href="README_EN.md">English</a></p>
 
+https://github.com/user-attachments/assets/3aef5850-c708-4199-a8ff-62dc2cde6b6e
+
 <p align="center">
   <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.2/FileSight.zip"><img src="docs/images/filesight-download-zh.png" alt="下载千里眼 macOS 版" width="336"></a>
 </p>
@@ -13,7 +15,7 @@
   <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.5.2">v2.5.2 预览版</a>
 </p>
 
-<h3 align="center"><a href="docs/USER_GUIDE.zh-CN.md">使用指南 →</a> · <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.2/FileSight-Demo-zh-CN.mp4">下载 51 秒演示（MP4）</a></h3>
+<h3 align="center"><a href="docs/USER_GUIDE.zh-CN.md">使用指南 →</a> · <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.2/FileSight-Demo-zh-CN.mp4">下载高清演示（1080p）</a></h3>
 
 # 千里眼 FileSight · Mac 本地文件搜索与应用启动器
 

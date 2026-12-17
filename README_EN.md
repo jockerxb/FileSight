@@ -4,6 +4,8 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
+https://github.com/user-attachments/assets/3aef5850-c708-4199-a8ff-62dc2cde6b6e
+
 <p align="center">
   <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.2/FileSight.zip"><img src="docs/images/filesight-download-en.png" alt="Download FileSight for macOS" width="336"></a>
 </p>
@@ -13,7 +15,7 @@
   <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.5.2">v2.5.2 preview</a>
 </p>
 
-<h3 align="center"><a href="docs/USER_GUIDE.en.md">User Guide →</a> · <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.2/FileSight-Demo-zh-CN.mp4">Download 51-second demo (Chinese, MP4)</a></h3>
+<h3 align="center"><a href="docs/USER_GUIDE.en.md">User Guide →</a> · <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.2/FileSight-Demo-zh-CN.mp4">Download demo (Chinese, 1080p)</a></h3>
 
 # FileSight · Offline file search and app launcher for macOS
 
