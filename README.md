@@ -13,20 +13,24 @@
   <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.5.2">v2.5.2 预览版</a>
 </p>
 
-<h3 align="center"><a href="docs/USER_GUIDE.zh-CN.md">使用指南 →</a></h3>
+<h3 align="center"><a href="docs/USER_GUIDE.zh-CN.md">使用指南 →</a> · <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.2/FileSight-Demo-zh-CN.mp4">下载 51 秒演示（MP4）</a></h3>
 
 # 千里眼 FileSight · Mac 本地文件搜索与应用启动器
 
-只记得文件名的一部分？按 `⌘↑`，输入 `hyjy` 就能找到「会议纪要.pdf」。千里眼是开源的 macOS 菜单栏工具，支持中文拼音、首字母和文件名片段搜索，也能启动 App。搜索离线完成，界面支持简体中文和英文。
+只记得文件名里的几个字？按 `⌘↑` 呼出千里眼，输入片段就能搜，也能直接启动 App。千里眼是开源的 macOS 菜单栏工具，搜索在本机完成，断网也能用。界面支持简体中文和英文。
+
+**两份同名合同，哪份签过字？** 演示中，搜 `合同` 找到 36 份文件，输入 `2026-12 合同` 缩小到 12 月修改过的 3 份。再加上 `.pdf`，只剩两份同名 PDF。按空格预览，用方向键切换，就能确认签署版。
+
+![千里眼搜索 2026-12 合同 .pdf，在签署版和送审稿两个目录里找到同名的项目合同.pdf](docs/images/filesight-contract-search.png)
 
 ## 试试这样搜
 
 | 输入 | 能找到什么 |
 | --- | --- |
-| `hyjy` | 「会议纪要.pdf」等匹配拼音首字母的文件 |
 | `发票@财务` | 「财务资料」「公司财务」等目录下，文件名含「发票」的文件 |
 | `本月 发票 .pdf` | 本月修改过、文件名含「发票」的 PDF |
 | `pdf` | PDF 文件和「PDF转换器.zip」这类名称含 PDF 的文件 |
+| `hyjy` | 「会议纪要.pdf」等匹配中文拼音首字母的文件 |
 
 每月都要找发票？搜完点右侧书签，选择「保存当前搜索…」。下个月再点这条书签，目录、筛选和排序都会保留，「本月」自动切换到新月份。
 

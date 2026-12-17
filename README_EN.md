@@ -13,11 +13,15 @@
   <a href="https://github.com/jockerxb/FileSight/releases/tag/v2.5.2">v2.5.2 preview</a>
 </p>
 
-<h3 align="center"><a href="docs/USER_GUIDE.en.md">User Guide →</a></h3>
+<h3 align="center"><a href="docs/USER_GUIDE.en.md">User Guide →</a> · <a href="https://github.com/jockerxb/FileSight/releases/download/v2.5.2/FileSight-Demo-zh-CN.mp4">Download 51-second demo (Chinese, MP4)</a></h3>
 
 # FileSight · Offline file search and app launcher for macOS
 
-Remember just part of a filename? Press `⌘↑`, type a few letters, and preview the matches without leaving your search. FileSight is an open-source Mac menu bar app that finds local files and launches apps offline. Search Chinese filenames by Pinyin or initials, with an English or Simplified Chinese interface.
+FileSight is an open-source Mac menu bar app. Press `⌘↑` to search by part of a filename or launch an app. Searches run locally, even offline. The interface is available in English and Simplified Chinese.
+
+**Which copy is signed?** In the demo, searching for `合同` (contract) finds 36 files. Searching for `2026-12 合同` narrows the list to three files modified in December 2026. Add `.pdf` and two PDFs with the same name remain. Press Space and use the arrow keys to check which one is signed.
+
+![FileSight showing two PDFs named 项目合同.pdf in separate folders for the signed copy and the draft](docs/images/filesight-contract-search.png)
 
 ## Try a search
 
